@@ -36,7 +36,7 @@ Put the same jar in the `mods` folder of **the server and every player**. In sin
    Or just `/iptv` to use your **default playlist**. The first time, it asks for it; you can change it in the settings.
 3. Right-click the screen and choose something. The optional title starts something directly: a channel name, `movie:Some Movie` or `series:Some Show S01E02`.
 
-While something is playing, right-click to show the controls, including the audio language and the subtitles. In the menu, the mouse wheel scrolls. Hold sneak to use the item in your hand instead, for example to place a block on the screen. Breaking a block of the screen removes it.
+While something is playing, right-click to show the controls, including the audio language and the subtitles. The volume slider, up to 200%, only changes your own volume. The mouse wheel scrolls the menu, and changes the volume while the controls are visible. Hold sneak to use the item in your hand instead, for example to place a block on the screen. Breaking a block of the screen removes it.
 
 ### Commands
 
@@ -81,7 +81,7 @@ Permission mods can use the nodes `minecraftiptv:setup` and `minecraftiptv:use` 
 - One account usually allows one stream at a time, so two screens with different channels need an account with two connections. Two screens on the same channel share one.
 - Live channels must be MPEG-TS or unencrypted HLS. Movies can be MKV, MP4, AVI... with H.264, H.265 or MPEG video. AV1 and VP9 movies are not supported.
 - Text (SRT, ASS...) and picture (PGS, DVD) subtitles inside movies and episodes work. Those of live channels do not.
-- Version 1.1 cannot talk to version 1.0: update the server and every player together.
+- Versions 1.1 and later cannot talk to version 1.0: update the server and every player together.
 - Only use playlists you have the right to watch and to show to others.
 
 ## Building

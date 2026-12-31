@@ -50,7 +50,7 @@
 	"minecraftiptv.options.title": "Options de IPTV Screens",
 	"minecraftiptv.options.enabled.tooltip": "Si désactivé, aucune vidéo n'est téléchargée ni lue sur cet ordinateur.",
 	"minecraftiptv.options.volume": "Volume TV",
-	"minecraftiptv.options.volume.tooltip": "Multiplié par les volumes Principal et Juke-box/Blocs musicaux.",
+	"minecraftiptv.options.volume.tooltip": "Seulement pour toi. Au-delà de 100 %%, les sons forts peuvent saturer. Multiplié par les volumes Principal et Juke-box/Blocs musicaux.",
 	"minecraftiptv.options.directional": "Son directionnel",
 	"minecraftiptv.options.directional.tooltip": "Le son vient du côté où se trouve l'écran.",
 	"minecraftiptv.options.hearing": "Portée du son",

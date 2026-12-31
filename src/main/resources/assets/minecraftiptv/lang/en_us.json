@@ -50,7 +50,7 @@
 	"minecraftiptv.options.title": "IPTV Screens Settings",
 	"minecraftiptv.options.enabled.tooltip": "When off, no video is downloaded or played on this computer.",
 	"minecraftiptv.options.volume": "TV Volume",
-	"minecraftiptv.options.volume.tooltip": "Multiplied by the Master and Jukebox/Note Blocks volumes.",
+	"minecraftiptv.options.volume.tooltip": "Only for you. Above 100%%, loud sounds can distort. Multiplied by the Master and Jukebox/Note Blocks volumes.",
 	"minecraftiptv.options.directional": "Directional Sound",
 	"minecraftiptv.options.directional.tooltip": "Sound comes from the side where the screen is.",
 	"minecraftiptv.options.hearing": "Hearing Distance",

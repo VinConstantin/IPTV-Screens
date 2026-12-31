@@ -26,7 +26,9 @@ public final class ClientConfig {
 	}
 
 	public boolean enabled = true;
-	/** Percentage. */
+	public static final int MAX_VOLUME = 200;
+
+	/** Percentage, up to {@link #MAX_VOLUME}. */
 	public int volume = 100;
 	public boolean directionalSound = true;
 	public int hearingDistance = 32;
@@ -83,7 +85,7 @@ public final class ClientConfig {
 			config = new ClientConfig();
 		}
 
-		config.volume = Math.clamp(config.volume, 0, 100);
+		config.volume = Math.clamp(config.volume, 0, MAX_VOLUME);
 		config.hearingDistance = Math.clamp(config.hearingDistance, 4, 128);
 		config.viewDistance = Math.clamp(config.viewDistance, 8, 256);
 		config.maxScreens = Math.clamp(config.maxScreens, 1, 8);

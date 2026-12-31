@@ -3,6 +3,7 @@ package io.github.vinconstantin.minecraftiptv.client;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntConsumer;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -61,10 +62,14 @@ final class ScreenUi {
 
 	/**
 	 * @param action what to send to the server, or null for something that only concerns this player
-	 * @param local what to do on this computer, or null
+	 * @param local what to do on this computer with the value, or null
 	 * @param range for a progress bar, the value at its right end; 0 for normal buttons
 	 */
-	record Button(float x, float y, float width, float height, String label, ScreenAction action, int value, Runnable local, int range) {
+	record Button(float x, float y, float width, float height, String label, ScreenAction action, int value, IntConsumer local, int range) {
+		boolean isVolume() {
+			return local != null && label.startsWith("volume");
+		}
+
 		boolean contains(float px, float py) {
 			return px >= x && px < x + width && py >= y && py < y + height;
 		}
@@ -242,7 +247,7 @@ final class ScreenUi {
 	}
 
 	private void localButton(float x, float y, float width, float height, String label, Runnable local) {
-		buttons.add(new Button(x, y, width, height, label, null, 0, local, 0));
+		buttons.add(new Button(x, y, width, height, label, null, 0, value -> local.run(), 0));
 	}
 
 	/** Draws a button with an icon, a label, or both. */
@@ -597,7 +602,43 @@ final class ScreenUi {
 		}
 
 		rect(LAYER_BAR, 0, y, width, footer, SURFACE);
-		centered(hint, MARGIN, y + 4, width - 2 * MARGIN, 0.8F, color);
+		layoutVolume(MARGIN, y + footer / 2);
+		float side = 2 * MARGIN + VOLUME_WIDTH;
+		centered(hint, side, y + 4, width - 2 * side, 0.8F, color);
+	}
+
+	// ---- Volume ----
+
+	private static final float VOLUME_WIDTH = 60;
+
+	/** A speaker that mutes and a slider, both only for this player. @param centerY middle of the line */
+	private void layoutVolume(float x, float centerY) {
+		int volume = MinecraftIptvClient.config().volume;
+		float trackX = x + 13;
+		float trackWidth = VOLUME_WIDTH - 13;
+		float top = centerY - 6;
+		boolean hotSpeaker = hovered(x, top, 12, 12);
+		boolean hot = hovered(trackX, top, trackWidth, 12);
+		icon(volume == 0 ? Icon.MUTED : Icon.SPEAKER, x, centerY - 5, 10, hotSpeaker ? YELLOW : CREAM);
+		buttons.add(new Button(x, top, 12, 12, "volume mute", null, 0, value -> MinecraftIptvClient.screens().toggleMute(), 0));
+
+		float thickness = hot ? 5 : 3;
+		float level = trackWidth * volume / ClientConfig.MAX_VOLUME;
+		rect(LAYER_BUTTON, trackX, centerY - thickness / 2, trackWidth, thickness, SLATE);
+		// Louder than the original sound.
+		rect(LAYER_IMAGE, trackX, centerY - thickness / 2, level, thickness, volume > 100 ? RED : YELLOW);
+		// The normal volume.
+		rect(LAYER_IMAGE, trackX + trackWidth / 2 - 0.5F, centerY + 3, 1, 2, GREY);
+		rect(LAYER_MARK, Math.clamp(trackX + level - 1.5F, trackX, trackX + trackWidth - 3), centerY - 3, 3, 6, CREAM);
+		buttons.add(new Button(trackX, top, trackWidth, 12, "volume", null, 0, value -> MinecraftIptvClient.screens().setVolume(value), ClientConfig.MAX_VOLUME));
+
+		if (hot || hotSpeaker) {
+			String text = volume + "%";
+			float bubble = font.width(text) + 8;
+			float bubbleX = trackX + (trackWidth - bubble) / 2;
+			rounded(LAYER_MARK, bubbleX, centerY - 20, bubble, 13, YELLOW);
+			text(text, bubbleX + 4, centerY - 17, 1, INK);
+		}
 	}
 
 	// ---- Playback ----
@@ -628,8 +669,10 @@ final class ScreenUi {
 			time = time(screen.position()) + " / " + time(screen.duration());
 		}
 
-		text(time, width - MARGIN - font.width(time), top + 6, 1, GREY);
-		text(fit(screen.info().title(), width - MARGIN - font.width(time) - 8 - titleX), titleX, top + 6, 1, CREAM);
+		layoutVolume(width - MARGIN - VOLUME_WIDTH, top + 9.5F);
+		float right = width - MARGIN - VOLUME_WIDTH - 8;
+		text(time, right - font.width(time), top + 6, 1, GREY);
+		text(fit(screen.info().title(), right - font.width(time) - 8 - titleX), titleX, top + 6, 1, CREAM);
 
 		if (seekable()) {
 			layoutProgress(top + 17);

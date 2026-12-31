@@ -11,7 +11,7 @@ There are no new blocks or items to craft, and players don't need to install a v
 - **Movies and TV shows:** pause, jump, and resume where you stopped. The next episode starts by itself.
 - **Languages and subtitles:** choose them while watching a movie or an episode.
 - **Watch together:** the server opens one connection per channel and shares it with every viewer in range. It closes when nobody is watching.
-- **Sound from the screen:** volume fades with distance, or stays the same within a radius you choose.
+- **Sound from the screen:** volume fades with distance, or stays the same within a radius you choose. Each player sets their own volume on the screen, up to 200%.
 - **Default playlist:** save your playlist once, then type `/iptv` alone in front of any wall.
 - **Personal settings:** each player chooses their own volume, quality, picture fit, brightness, subtitle size, range and buffer.
 - **Persistent:** screens are saved with the world.

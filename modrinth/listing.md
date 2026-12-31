@@ -22,20 +22,20 @@ Other options: "Concrete TV" (`concrete-tv`), "IPTV" (`iptv`). All three slugs w
 
 | Field | Value |
 | --- | --- |
-| Version number | 1.1.0 |
-| Title | IPTV Screens 1.1.0 |
+| Version number | 1.2.0 |
+| Title | IPTV Screens 1.2.0 |
 | Channel | Release, or Beta if it has not been tested on a real server |
 | Loader | Fabric |
 | Game version | 26.4.1 |
 | Required dependency | Fabric API |
 | Optional dependency | Mod Menu |
-| File | `build/libs/iptv-screens-1.1.0.jar` (not the `-sources` jar) |
+| File | `build/libs/iptv-screens-1.2.0.jar` (not the `-sources` jar) |
 
 Changelog:
 
 > First release on Modrinth. Watch live channels, movies and TV shows from your own M3U playlist or Xtream Codes account on black concrete screens, together with other players.
 
-Version 1.1.0 cannot talk to 1.0.0: the server and every player must use the same version.
+Versions 1.1.0 and 1.2.0 work together. Neither can talk to 1.0.0.
 
 ## Images: make these yourself
 
@@ -62,6 +62,6 @@ Press F1 to hide the interface and F2 to take a screenshot. Show video you have 
 - [ ] Make the GitHub repository public. Its address returned 404 on 2026-12-31, so the source and issue links would be broken.
 - [x] Use the same name in `fabric.mod.json` and the language files.
 - [ ] Replace the images: 1 to 4 were made for 1.0.0 and none shows the new on-screen menu. Check that each one follows the rule above about real screenshots.
-- [x] Compare `description.md` with the final code. It describes 1.1.0 as of 2026-12-31.
+- [x] Compare `description.md` with the final code. It describes 1.2.0 as of 2026-12-31.
 
 Rules: https://modrinth.com/legal/rules and https://www.minecraft.net/en-us/usage-guidelines

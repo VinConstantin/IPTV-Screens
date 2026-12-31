@@ -41,6 +41,12 @@ public class ScreenGameTest implements FabricClientGameTest {
 	@Override
 	public void runTest(ClientGameTestContext context) {
 		this.context = context;
+		// The settings of a previous run may still be there.
+		context.runOnClient(client -> {
+			MinecraftIptvClient.config().settingsKeys = SettingsShortcut.DEFAULT;
+			MinecraftIptvClient.config().volume = 100;
+			MinecraftIptvClient.config().fadeWithDistance = true;
+		});
 		String realProvider = System.getenv("IPTV_TEST_PROVIDER");
 
 		if (realProvider != null) {
@@ -121,7 +127,8 @@ public class ScreenGameTest implements FabricClientGameTest {
 				long samples = player.playedSamples();
 				long until = System.nanoTime() + 2_000_000_000L;
 				await("2 seconds outside of the server", 4, () -> System.nanoTime() > until);
-				check(player.playedSamples() == samples, "the sound continues after leaving the server: " + (player.playedSamples() - samples));
+				// The piece that was being written can still end: at most 0.2 of these 2 seconds.
+				check(player.playedSamples() - samples <= 9600, "the sound continues after leaving the server: " + (player.playedSamples() - samples));
 			}
 
 			try (TestDedicatedServerConnection connection = server.connect()) {
@@ -263,6 +270,7 @@ public class ScreenGameTest implements FabricClientGameTest {
 		openControls();
 		screenshot("4-movie");
 
+		testVolume();
 		testLanguages();
 		openControls();
 		clickButton(box -> box.action() == ScreenAction.SET_PLAYING);
@@ -277,6 +285,24 @@ public class ScreenGameTest implements FabricClientGameTest {
 		// Reaching the end goes back to the menu.
 		command("iptv seek 1:24");
 		await("end of the movie", 40, () -> !screen().info().hasMedia() && screen().menu() != null);
+	}
+
+	private void testVolume() {
+		openControls();
+		click(button(box -> box.label().equals("volume")), 0.75F);
+		int volume = MinecraftIptvClient.config().volume;
+		check(volume >= 145 && volume <= 155, "wrong volume " + volume);
+		context.takeScreenshot("4-volume");
+		context.getInput().scroll(1);
+		context.waitTicks(2);
+		check(MinecraftIptvClient.config().volume == volume + 5, "the wheel must change the volume");
+		clickButton(box -> box.label().equals("volume mute"));
+		check(MinecraftIptvClient.config().volume == 0, "must be muted");
+		context.waitTicks(25);
+		check(ClientConfig.load().volume == 0, "the volume must be saved");
+		clickButton(box -> box.label().equals("volume mute"));
+		check(MinecraftIptvClient.config().volume == volume + 5, "must be as loud as before");
+		context.runOnClient(client -> MinecraftIptvClient.screens().setVolume(100));
 	}
 
 	private void testLanguages() {

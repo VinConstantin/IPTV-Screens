@@ -40,6 +40,9 @@ public final class ClientScreens {
 	private final ImageCache images = new ImageCache();
 	private Identifier dimension;
 	private int serverViewDistance;
+	private int volumeBeforeMute = 100;
+	/** Turning the wheel changes the volume many times: save it once. */
+	private int ticksUntilSave;
 
 	ClientScreens(ClientConfig config) {
 		this.config = config;
@@ -154,7 +157,7 @@ public final class ClientScreens {
 			minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK));
 
 			if (button.local() != null) {
-				button.local().run();
+				button.local().accept(button.valueAt(x));
 			} else if (button.action() == ScreenAction.MENU_SEARCH) {
 				minecraft.gui.setScreen(new SearchScreen(text -> screen.send(ScreenAction.MENU_SEARCH, 0, text)));
 			} else {
@@ -180,8 +183,14 @@ public final class ClientScreens {
 		}
 
 		ClientScreen screen = target.screen();
+		ScreenUi ui = ScreenUi.of(screen, null, target.u(), target.v());
+		ScreenUi.Button button = ui.buttonAt(target.u() * ui.width(), target.v() * ui.height());
 
-		if (screen.showsTracks()) {
+		if (button != null && button.isVolume() || screen.showsControls() && screen.menu() == null && !screen.showsTracks()) {
+			setVolume(config.volume + 5 * lines);
+			screen.openControls();
+			return true;
+		} else if (screen.showsTracks()) {
 			screen.scrollTracks(-lines);
 			return true;
 		} else if (screen.menu() == null) {
@@ -193,6 +202,21 @@ public final class ClientScreens {
 		}
 
 		return true;
+	}
+
+	/** Only for this player. */
+	void setVolume(int volume) {
+		config.volume = Math.clamp(Math.round(volume / 5F) * 5, 0, ClientConfig.MAX_VOLUME);
+		ticksUntilSave = 20;
+	}
+
+	void toggleMute() {
+		if (config.volume > 0) {
+			volumeBeforeMute = config.volume;
+			setVolume(0);
+		} else {
+			setVolume(volumeBeforeMute);
+		}
 	}
 
 	/** Uses the default playlist on the wall the player is looking at. Returns false when there is none. */
@@ -209,6 +233,11 @@ public final class ClientScreens {
 
 	/** Stops everything, when leaving a world or a server. */
 	public void clear() {
+		if (ticksUntilSave > 0) {
+			ticksUntilSave = 0;
+			config.save();
+		}
+
 		images.clear();
 		screens.values().forEach(screen -> screen.stop(false));
 		screens.clear();
@@ -263,6 +292,10 @@ public final class ClientScreens {
 	}
 
 	void tick(Minecraft minecraft) {
+		if (ticksUntilSave > 0 && --ticksUntilSave == 0) {
+			config.save();
+		}
+
 		if (minecraft.level == null) {
 			clear();
 			return;

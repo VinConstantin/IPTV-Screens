@@ -163,7 +163,7 @@ public class IptvOptionsScreen extends Screen {
 	}
 
 	private void initSound(int x, int y, int w) {
-		slider(x, y, w, "volume", 0, 100, 1, config.volume, IptvOptionsScreen::percent, value -> config.volume = value);
+		slider(x, y, w, "volume", 0, ClientConfig.MAX_VOLUME / 5, 5, config.volume, IptvOptionsScreen::percent, value -> config.volume = value);
 		y += ROW + 2;
 		choices(x, y, w, "fade.", new Boolean[] {true, false}, config.fadeWithDistance, value -> config.fadeWithDistance = value, true);
 		y += ROW;
