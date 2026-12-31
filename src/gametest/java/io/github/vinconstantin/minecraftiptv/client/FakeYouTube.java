@@ -9,9 +9,14 @@ import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 /** Answers like yt-dlp, with videos of the {@link FakeProvider}. */
 final class FakeYouTube implements YouTube.Backend {
 	private final String files;
+	private final String liveUrl;
+	private final boolean blocked;
 	private volatile boolean ready;
 
-	FakeYouTube(FakeProvider provider) {
+	/** @param blocked whether it refuses to show videos, like the real site does for many servers */
+	FakeYouTube(FakeProvider provider, boolean blocked) {
+		this.blocked = blocked;
+		liveUrl = provider.url() + "/live/" + FakeProvider.USER + "/" + FakeProvider.PASSWORD + "/7.ts";
 		files = provider.url() + "/youtube/";
 	}
 
@@ -31,6 +36,12 @@ final class FakeYouTube implements YouTube.Backend {
 		return false;
 	}
 
+	@Override
+	public String fetch(String url) {
+		String id = url.substring(url.length() - 11);
+		return "{\"title\":\"" + (id.startsWith("live") ? "Live " : "Video ") + id.substring(10) + "\",\"author_name\":\"Some Channel\"}";
+	}
+
 	private static String video(int number) {
 		return "{\"id\":\"video_____" + number + "\",\"title\":\"Video " + number + "\",\"channel\":\"Some Channel\",\"duration\":90}";
 	}
@@ -47,6 +58,11 @@ final class FakeYouTube implements YouTube.Backend {
 			return "{\"entries\":[" + video(3) + "," + video(4) + "]}";
 		} else if (url.contains("UC0123456789012345678901/videos")) {
 			return "{\"channel\":\"Some Channel\",\"entries\":[" + video(5) + "]}";
+		} else if (blocked) {
+			throw new PlaylistException("YouTube: Sign in to confirm you're not a bot.");
+		} else if (url.contains("watch?v=live______")) {
+			return "{\"id\":\"live______1\",\"title\":\"Live 1\",\"live_status\":\"is_live\",\"formats\":[{\"protocol\":\"m3u8_native\",\"vcodec\":\"avc1.4D401E\","
+					+ "\"acodec\":\"mp4a.40.2\",\"width\":640,\"height\":360,\"url\":\"" + liveUrl + "\"}]}";
 		} else if (url.contains("watch?v=video_____")) {
 			String id = url.substring(url.length() - 11);
 			return "{\"id\":\"" + id + "\",\"title\":\"Video " + id.substring(10) + "\",\"live_status\":\"not_live\",\"formats\":["

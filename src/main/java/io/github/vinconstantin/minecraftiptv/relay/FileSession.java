@@ -2,7 +2,7 @@ package io.github.vinconstantin.minecraftiptv.relay;
 
 import java.util.Optional;
 
-/** Playback progress of a movie or an episode, in seconds. Written by the relay, read by the server thread. */
+/** Playback progress of a movie or an episode, in seconds. Written by whoever plays it, read by other threads. */
 public final class FileSession {
 	private volatile double position;
 	/** 0 while unknown. */
@@ -31,7 +31,7 @@ public final class FileSession {
 		return tracks;
 	}
 
-	void setTracks(MediaTracks tracks) {
+	public void setTracks(MediaTracks tracks) {
 		this.tracks = tracks;
 	}
 
@@ -43,11 +43,11 @@ public final class FileSession {
 		return duration;
 	}
 
-	void setPosition(double position) {
+	public void setPosition(double position) {
 		this.position = position;
 	}
 
-	void setDuration(double duration) {
+	public void setDuration(double duration) {
 		this.duration = duration;
 	}
 }

@@ -24,6 +24,7 @@ class YouTubeTest {
 		private final List<String> urls = new ArrayList<>();
 		private String answer = "{\"entries\":[]}";
 		private int failures;
+		private int fetchStatus;
 
 		@Override
 		public boolean isReady() {
@@ -40,6 +41,15 @@ class YouTubeTest {
 		}
 
 		@Override
+		public String fetch(String url) throws IOException {
+			if (fetchStatus != 0) {
+				throw new PlaylistException("The server answered HTTP " + fetchStatus, fetchStatus);
+			}
+
+			return "{\"title\":\"Title of " + url.substring(url.length() - 11) + "\",\"author_name\":\"Somebody\"}";
+		}
+
+		@Override
 		public synchronized String run(List<String> arguments) throws IOException {
 			urls.add(arguments.getLast());
 
@@ -52,7 +62,7 @@ class YouTubeTest {
 	}
 
 	private final Recorder recorder = new Recorder();
-	private final YouTube youtube = new YouTube(Path.of("unused"), 1080);
+	private final YouTube youtube = new YouTube(Path.of("unused"), () -> 1080);
 
 	YouTubeTest() {
 		youtube.setBackend(recorder);
@@ -67,15 +77,15 @@ class YouTubeTest {
 
 	@Test
 	void linksOpenWhatTheyPointTo() {
-		recorder.answer = "{\"id\":\"aqz-KE-bpKQ\",\"title\":\"Bunny\",\"formats\":[]}";
-
 		for (String link : List.of("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=3s", "youtu.be/aqz-KE-bpKQ?si=x", "https://m.youtube.com/shorts/aqz-KE-bpKQ",
 				"https://www.youtube.com/watch?list=PL123&v=aqz-KE-bpKQ")) {
 			assertEquals("aqz-KE-bpKQ", youtube.search(link).join().getFirst().video().id(), link);
 			assertFalse(YouTube.isPlaylist(link));
 		}
 
-		assertEquals(List.of("https://www.youtube.com/watch?v=aqz-KE-bpKQ"), recorder.urls);
+		assertEquals("Title of aqz-KE-bpKQ", youtube.search("youtu.be/aqz-KE-bpKQ").join().getFirst().name());
+		// The server of the game is not the one that opens the video.
+		assertEquals(List.of(), recorder.urls);
 		recorder.answer = "{\"entries\":[]}";
 		assertTrue(YouTube.isPlaylist("https://www.youtube.com/playlist?list=PL01234567890123"));
 		youtube.search("https://www.youtube.com/@BlenderOfficial").join();
@@ -121,6 +131,32 @@ class YouTubeTest {
 		assertTrue(System.currentTimeMillis() >= time * 1000);
 		locator.locate();
 		assertEquals(1, recorder.urls.size());
+	}
+
+	@Test
+	void someVideosHideTheirTitle() {
+		recorder.fetchStatus = 401;
+		assertEquals("aqz-KE-bpKQ", youtube.search("youtu.be/aqz-KE-bpKQ").join().getFirst().video().id());
+		recorder.fetchStatus = 404;
+		assertThrows(CompletionException.class, () -> youtube.search("youtu.be/aqz-KE-bpKX").join());
+	}
+
+	@Test
+	void noticesLivestreams() throws IOException {
+		recorder.answer = "{\"id\":\"aqz-KE-bpKQ\",\"title\":\"Bunny\",\"live_status\":\"is_live\",\"formats\":[{\"protocol\":\"m3u8_native\",\"vcodec\":\"avc1.42001E\",\"acodec\":\"mp4a.40.2\",\"height\":360,\"url\":\"stream\"}]}";
+		MediaItem item = new MediaItem(MediaKind.YOUTUBE, "aqz-KE-bpKQ", "Bunny", "", "", "", "");
+		assertThrows(YouTube.LiveNowException.class, () -> youtube.files(item).locate());
+		assertEquals("stream", youtube.live(item).get());
+	}
+
+	@Test
+	void doesNotInsistWhenYouTubeRefuses() {
+		recorder.failures = 100;
+		MediaFiles.Locator locator = youtube.files(new MediaItem(MediaKind.YOUTUBE, "aqz-KE-bpKQ", "Bunny", "", "", "", ""));
+		assertThrows(PlaylistException.class, locator::locate);
+		assertThrows(PlaylistException.class, locator::locate);
+		assertEquals(1, recorder.urls.size());
+		assertThrows(PlaylistException.class, () -> youtube.files(new MediaItem(MediaKind.YOUTUBE, "--exec=evil", "", "", "", "", "")).locate());
 	}
 
 	@Test

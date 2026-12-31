@@ -137,6 +137,9 @@ public class ScreenGameTest implements FabricClientGameTest {
 				command("iptv movie bars");
 				await("movie with sound", 40, () -> screen().isShowingVideo() && screen().info().title().startsWith("Bars")
 						&& (MinecraftIptvClient.screens().playedSamples() > 0 || !hasSoundCard()));
+				testDirectClock(server);
+				command("iptv movie bars");
+				await("movie after YouTube", 40, () -> screen().isShowingVideo() && screen().info().title().startsWith("Bars"));
 				StreamPlayer player = screen().player();
 
 				// Like a player does it.
@@ -157,6 +160,42 @@ public class ScreenGameTest implements FabricClientGameTest {
 				await("movie after joining again", 40, () -> screen() != null && screen().isShowingVideo() && screen().info().title().startsWith("Bars"));
 			}
 		}
+	}
+
+	/** On a real server, whose clock goes on while a player is away for a moment. */
+	private void testDirectClock(TestDedicatedServerContext server) {
+		server.runOnServer(ignored -> {
+			FakeYouTube backend = new FakeYouTube(provider, true);
+			backend.install(percent -> { });
+			MinecraftIptv.screens().youtube().setBackend(backend);
+		});
+		context.runOnClient(client -> {
+			FakeYouTube backend = new FakeYouTube(provider, false);
+			backend.install(percent -> { });
+			MinecraftIptvClient.youtube().setBackend(backend);
+		});
+		command("iptv youtube https://youtu.be/video_____4");
+		await("YouTube on a server that YouTube blocks", 40, () -> screen().info().title().equals("Video 4") && screen().isShowingVideo() && screen().duration() > 0);
+		command("iptv seek 30");
+		await("jump on a server", 40, () -> screen().isShowingVideo() && screen().position() >= 30 && screen().duration() > 0);
+		long left = System.nanoTime();
+		int before = screen().position();
+		server.runCommand("tp @a 0.5 " + (WALL_Y + 3) + " 400.5 180 0");
+		await("nothing while away", 10, () -> screen() == null || !screen().isWatching());
+		await("5 seconds away", 8, () -> System.nanoTime() - left > 5_000_000_000L);
+		server.runCommand("tp @a 0.5 " + (WALL_Y + 3) + " 10.5 180 0");
+		await("YouTube after coming back", 40, () -> screen() != null && screen().isShowingVideo());
+		double expected = before + (System.nanoTime() - left) / 1e9;
+		check(Math.abs(screen().position() - expected) <= 2.5, "the clock is at " + screen().position() + " instead of " + expected);
+
+		// Without anybody for longer, it waits.
+		server.runCommand("tp @a 0.5 " + (WALL_Y + 3) + " 400.5 180 0");
+		long leftAgain = System.nanoTime();
+		int last = screen().position();
+		await("18 seconds away", 20, () -> System.nanoTime() - leftAgain > 18_000_000_000L);
+		server.runCommand("tp @a 0.5 " + (WALL_Y + 3) + " 10.5 180 0");
+		await("YouTube after a long time", 40, () -> screen() != null && screen().isShowingVideo());
+		check(screen().position() - last <= 15, "nobody watched, but it went from " + last + " to " + screen().position());
 	}
 
 	/** @param login what follows /iptv, @param commands what to play, such as "channel Some Channel" */
@@ -415,7 +454,8 @@ public class ScreenGameTest implements FabricClientGameTest {
 	}
 
 	private void testYouTube(TestServerContext server) {
-		server.runOnServer(ignored -> MinecraftIptv.screens().youtube().setBackend(new FakeYouTube(provider)));
+		server.runOnServer(ignored -> MinecraftIptv.screens().youtube().setBackend(new FakeYouTube(provider, true)));
+		context.runOnClient(client -> MinecraftIptvClient.youtube().setBackend(new FakeYouTube(provider, false)));
 		command("iptv menu");
 		await("menu", 10, () -> screen().menu() != null);
 		openTab(Tab.YOUTUBE);
@@ -437,6 +477,12 @@ public class ScreenGameTest implements FabricClientGameTest {
 		clickButton(box -> box.action() == ScreenAction.MENU_BACK);
 		await("results", 10, () -> hasRow("Video 2"));
 		clickRow("Video 1");
+		String accept = context.computeOnClient(client -> Component.translatable("minecraftiptv.menu.youtube.accept").getString());
+		await("question before the download", 10, () -> screen().needsYouTube() && screen().menu() == null);
+		context.waitTicks(20);
+		check(screen().needsYouTube() && screen().position() == 0, "nothing may start without an answer");
+		screenshot("8-youtube-question");
+		clickButton(box -> box.label().equals(accept));
 		await("YouTube video", 40, () -> screen().isShowingVideo() && screen().info().title().equals("Video 1") && screen().duration() > 0);
 		check(Math.abs(screen().duration() - 90) <= 1, "wrong duration " + screen().duration());
 		check(screen().tracks().audios().stream().map(MediaTracks.Track::language).toList().equals(List.of("en", "fr"))
@@ -459,6 +505,8 @@ public class ScreenGameTest implements FabricClientGameTest {
 
 		command("iptv youtube https://youtu.be/video_____4?t=5");
 		await("video from a link", 40, () -> screen().info().title().equals("Video 4") && screen().isShowingVideo());
+		command("iptv youtube https://youtu.be/live______1");
+		await("video that turns out to be live", 40, () -> screen().info().title().equals("Live 1") && screen().info().live() && screen().isShowingVideo());
 		command("iptv youtube https://www.youtube.com/playlist?list=PL01234567890123");
 		await("first video of a playlist", 40, () -> screen().info().title().equals("Video 3") && screen().isShowingVideo());
 

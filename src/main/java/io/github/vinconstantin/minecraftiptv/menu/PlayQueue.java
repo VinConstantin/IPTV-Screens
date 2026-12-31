@@ -21,7 +21,8 @@ public record PlayQueue(List<MediaItem> items, boolean continues) {
 
 	public Optional<MediaItem> step(MediaItem current, int offset) {
 		for (int i = 0; i < items.size(); i++) {
-			if (items.get(i).sameAs(current)) {
+			// Not its kind: it can turn out to be live.
+			if (items.get(i).id().equals(current.id())) {
 				int next = i + offset;
 				return next >= 0 && next < items.size() ? Optional.of(items.get(next)) : Optional.empty();
 			}

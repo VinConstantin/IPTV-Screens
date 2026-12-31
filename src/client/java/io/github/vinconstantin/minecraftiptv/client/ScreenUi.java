@@ -18,6 +18,7 @@ import io.github.vinconstantin.minecraftiptv.menu.MenuView.Tab;
 import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
 import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.screen.ScreenArea;
+import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 
 /**
  * Everything that is drawn on top of the picture: the menu, the playback controls, subtitles and messages. The same
@@ -907,13 +908,26 @@ final class ScreenUi {
 		}
 
 		boxWidth += 20;
-		float boxHeight = 24 + lines.size() * 11;
-		float y = (height - boxHeight) / 2;
+		YouTube youtube = MinecraftIptvClient.youtube();
+		String label = screen.needsYouTube() && !youtube.isInstalling() ? translate("youtube.accept") : "";
+		float buttonWidth = font.width(label) + 16;
+		boxWidth = label.isEmpty() ? boxWidth : Math.max(boxWidth, buttonWidth + 20);
+		float boxHeight = 24 + lines.size() * 11 + (label.isEmpty() ? 0 : 22);
+		float y = Math.max(0, (height - boxHeight - (screen.showsControls() ? controlsHeight() : 0)) / 2);
 		rounded(LAYER_BACKGROUND, (width - boxWidth) / 2, y, boxWidth, boxHeight, BACKGROUND_OVER_VIDEO);
 		centered(title, 0, y + 8, width, 1, CREAM);
 
 		for (int i = 0; i < lines.size(); i++) {
 			centered(lines.get(i), 0, y + 21 + i * 11, width, 1, GREY);
+		}
+
+		if (!label.isEmpty()) {
+			float x = (width - buttonWidth) / 2;
+			float top = y + 23 + lines.size() * 11;
+			boolean hot = hovered(x, top, buttonWidth, 16);
+			rounded(LAYER_BUTTON, x, top, buttonWidth, 16, hot ? YELLOW : RAISED);
+			centered(label, 0, top + 4, width, 1, hot ? INK : CREAM);
+			localButton(x, top, buttonWidth, 16, label, youtube::install);
 		}
 	}
 }

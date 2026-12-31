@@ -22,20 +22,20 @@ Other options: "Concrete TV" (`concrete-tv`), "IPTV" (`iptv`). All three slugs w
 
 | Field | Value |
 | --- | --- |
-| Version number | 1.4.0 |
-| Title | IPTV Screens 1.4.0 |
+| Version number | 1.5.0 |
+| Title | IPTV Screens 1.5.0 |
 | Channel | Release, or Beta if it has not been tested on a real server |
 | Loader | Fabric |
 | Game version | 26.4.1 |
 | Required dependency | Fabric API |
 | Optional dependency | Mod Menu |
-| File | `build/libs/iptv-screens-1.4.0.jar` (not the `-sources` jar) |
+| File | `build/libs/iptv-screens-1.5.0.jar` (not the `-sources` jar) |
 
 Changelog:
 
 > First release on Modrinth. Watch live channels, movies and TV shows from your own M3U playlist or Xtream Codes account, and YouTube videos, on black concrete screens, together with other players.
 
-Update the server and every player to 1.4.0 together: older versions do not know YouTube, and 1.0.0 cannot connect at all.
+Update the server and every player to 1.5.0 together: 1.3 and older do not know YouTube, 1.4 needs a server that YouTube does not block, and 1.0.0 cannot connect at all.
 
 ## Images
 
@@ -62,6 +62,6 @@ Modrinth's content rules (section 6.2) forbid icons and gallery images created b
 - [x] Use the same name in `fabric.mod.json` and the language files.
 - [ ] Decide about YouTube: its terms do not allow playback outside of its own player, and the mod downloads two programs (yt-dlp, Deno) after the player agrees. A moderator may ask about either one.
 - [ ] Upload the pictures from `gallery/`. Check that the project icon follows the rule about AI images.
-- [x] Compare `description.md` with the final code. It describes 1.4.0 as of 2026-12-31.
+- [x] Compare `description.md` with the final code. It describes 1.5.0 as of 2026-12-31.
 
 Rules: https://modrinth.com/legal/rules and https://www.minecraft.net/en-us/usage-guidelines

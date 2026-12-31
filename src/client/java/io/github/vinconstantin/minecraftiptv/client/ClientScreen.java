@@ -13,8 +13,10 @@ import io.github.vinconstantin.minecraftiptv.menu.MenuView;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
 import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
 import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
+import io.github.vinconstantin.minecraftiptv.playlist.CatalogLoader;
 import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
+import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 
 /** A screen as seen by this client. Render thread only. */
 final class ClientScreen {
@@ -30,6 +32,10 @@ final class ClientScreen {
 	private StreamStatus status = StreamStatus.CONNECTING;
 	private String detail = "";
 	private int unacknowledged;
+	/** A YouTube video that this computer has to get, or null when the server sends everything. */
+	private Payloads.Direct direct;
+	/** Null until YouTube is set up. */
+	private DirectPlayback playback;
 	private long retryAt = System.nanoTime();
 	private MenuView menu;
 	private int position;
@@ -93,6 +99,10 @@ final class ClientScreen {
 	void setProgress(int position, int duration) {
 		this.position = position;
 		this.duration = duration;
+
+		if (playback != null) {
+			playback.setClock(position, duration > 0);
+		}
 	}
 
 	/** The controls stay visible during a pause. */
@@ -229,6 +239,48 @@ final class ClientScreen {
 		}
 	}
 
+	void onDirect(Payloads.Direct payload) {
+		if (watching && payload.session() == info.session()) {
+			closePlayback();
+			direct = payload;
+			startPlayback();
+		}
+	}
+
+	/** Call it regularly: YouTube may have become ready. */
+	void startPlayback() {
+		if (direct == null || playback != null || !MinecraftIptvClient.youtube().isReady()) {
+			return;
+		}
+
+		int session = direct.session();
+		playback = new DirectPlayback(MinecraftIptvClient.youtube(), direct, info.title(), position, duration > 0, new DirectPlayback.Output() {
+			@Override
+			public void onData(byte[] data, boolean discontinuity) {
+				ClientScreen.this.onData(new Payloads.Data(info.id(), session, discontinuity, data), MinecraftIptvClient.config());
+			}
+
+			@Override
+			public void onStatus(StreamStatus status, String detail) {
+				ClientScreen.this.onStatus(new Payloads.Status(info.id(), session, status, detail));
+			}
+		});
+	}
+
+	/** Whether this player has to accept a download before watching. */
+	boolean needsYouTube() {
+		return direct != null && playback == null;
+	}
+
+	private void closePlayback() {
+		direct = null;
+
+		if (playback != null) {
+			playback.close();
+			playback = null;
+		}
+	}
+
 	void onStatus(Payloads.Status payload) {
 		if (watching && payload.session() == info.session()) {
 			status = payload.status();
@@ -266,7 +318,9 @@ final class ClientScreen {
 			unacknowledged += player.takeConsumed();
 		}
 
-		if (unacknowledged > 0 && watching) {
+		if (unacknowledged > 0 && playback != null) {
+			playback.acknowledge(unacknowledged);
+		} else if (unacknowledged > 0 && watching) {
 			ClientPlayNetworking.send(new Payloads.Ack(info.id(), info.session(), unacknowledged));
 		}
 
@@ -307,6 +361,8 @@ final class ClientScreen {
 			return Component.translatable("minecraftiptv.screen.unavailable");
 		} else if (!watching) {
 			return null;
+		} else if (needsYouTube()) {
+			return youTubeMessage();
 		}
 
 		return switch (status) {
@@ -314,6 +370,18 @@ final class ClientScreen {
 			case CONNECTING -> fresh ? null : Component.translatable("minecraftiptv.screen.connecting");
 			case LIVE -> fresh ? null : Component.translatable("minecraftiptv.screen.buffering");
 		};
+	}
+
+	private static Component youTubeMessage() {
+		YouTube youtube = MinecraftIptvClient.youtube();
+
+		if (youtube.isInstalling()) {
+			return Component.translatable("minecraftiptv.menu.youtube.installing.loading", youtube.installed());
+		} else if (youtube.installationProblem() != null) {
+			return Component.literal(CatalogLoader.describe(youtube.installationProblem()));
+		}
+
+		return Component.translatable("minecraftiptv.screen.youtube_setup");
 	}
 
 	private void closePlayer() {
@@ -324,6 +392,8 @@ final class ClientScreen {
 
 	/** @param keepPicture whether to leave the last picture on the screen */
 	void stop(boolean keepPicture) {
+		closePlayback();
+
 		if (player != null) {
 			closePlayer();
 		}

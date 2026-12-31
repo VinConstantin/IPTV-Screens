@@ -84,6 +84,14 @@ public final class ClientScreens {
 		}
 	}
 
+	void onDirect(Payloads.Direct payload) {
+		ClientScreen screen = screens.get(payload.screen());
+
+		if (screen != null) {
+			screen.onDirect(payload);
+		}
+	}
+
 	void onData(Payloads.Data payload) {
 		ClientScreen screen = screens.get(payload.screen());
 
@@ -324,6 +332,7 @@ public final class ClientScreens {
 		wanted.forEach(screen -> screen.setWatching(true));
 
 		for (ClientScreen screen : screens.values()) {
+			screen.startPlayback();
 			screen.acknowledge();
 
 			if (screen.player() != null) {

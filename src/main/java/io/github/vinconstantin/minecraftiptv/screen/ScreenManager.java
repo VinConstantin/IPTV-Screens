@@ -47,6 +47,9 @@ public final class ScreenManager implements AutoCloseable {
 	/** A menu that hides a playing video closes by itself. */
 	private static final long MENU_TIMEOUT_NANOS = 60_000_000_000L;
 	private static final int RANGE_TOLERANCE = 24;
+	/** Viewers are a little behind the clock, because of their buffer. */
+	private static final double DIRECT_END_SECONDS = 3;
+	private static final int MAX_DIRECT_SECONDS = 48 * 3600;
 
 	private record ViewerKey(UUID player, UUID screen) {
 	}
@@ -54,15 +57,51 @@ public final class ScreenManager implements AutoCloseable {
 	/** @param screen null for channels, which screens can share; files have a position of their own */
 	private record RelayKey(PlaylistSource source, String url, UUID screen) {
 		private static RelayKey of(TvScreen screen, MediaItem media) {
-			return new RelayKey(media.kind().isYouTube() ? PlaylistSource.YOUTUBE : screen.source(), media.url(), media.isLive() ? null : screen.id());
+			return new RelayKey(screen.source(), media.url(), media.isLive() ? null : screen.id());
 		}
 	}
 
 	private record Closing(PlaylistSource source, StreamRelay relay) {
 	}
 
-	/** @param relay null while waiting for the provider's connection limit */
-	private record Watching(int session, ResourceKey<Level> dimension, StreamRelay relay) {
+	/**
+	 * @param relay null while waiting for the provider's connection limit, or for a direct one
+	 * @param direct whether the viewer does not need a relay
+	 */
+	private record Watching(int session, ResourceKey<Level> dimension, StreamRelay relay, boolean direct) {
+	}
+
+	/**
+	 * A YouTube video, which every viewer gets from the site by themselves. YouTube refuses many servers, but not the players.
+	 * The server only has the clock that keeps them together. It starts once the first viewer sees something.
+	 */
+	private static final class DirectVideo {
+		private final ServerLevel level;
+		private final FileSession file;
+		private final double from;
+		/** 0 before it starts. */
+		private long startedAt;
+		private long lastViewed = System.nanoTime();
+
+		private DirectVideo(ServerLevel level, FileSession file) {
+			this.level = level;
+			this.file = file;
+			from = file.position();
+		}
+
+		private double elapsed() {
+			return startedAt == 0 ? 0 : (System.nanoTime() - startedAt) / 1e9;
+		}
+
+		private void update() {
+			if (startedAt != 0) {
+				file.setPosition(Math.min(from + elapsed(), file.duration()));
+			}
+		}
+
+		private boolean hasEnded() {
+			return startedAt != 0 && from + elapsed() > file.duration() + DIRECT_END_SECONDS;
+		}
 	}
 
 	private static final class OpenMenu {
@@ -85,6 +124,7 @@ public final class ScreenManager implements AutoCloseable {
 	private final List<Closing> closing = new ArrayList<>();
 	/** Progress of the movies and episodes that are being relayed, by screen. */
 	private final Map<UUID, FileSession> files = new HashMap<>();
+	private final Map<UUID, DirectVideo> directs = new HashMap<>();
 	/** Languages of the current movie or episode, also kept during a pause. */
 	private final Map<UUID, MediaTracks> tracks = new HashMap<>();
 	/** The last languages each viewer was told about. */
@@ -100,7 +140,7 @@ public final class ScreenManager implements AutoCloseable {
 	public ScreenManager(MinecraftServer server, ServerConfig config) {
 		this.server = server;
 		this.config = config;
-		youtube = config.youtube ? new YouTube(FabricLoader.getInstance().getGameDir().resolve("iptv-screens").resolve("youtube"), config.youtubeMaxQuality) : null;
+		youtube = config.youtube ? new YouTube(FabricLoader.getInstance().getGameDir().resolve("iptv-screens").resolve("youtube"), () -> 1080) : null;
 	}
 
 	public ServerConfig config() {
@@ -266,6 +306,7 @@ public final class ScreenManager implements AutoCloseable {
 	/** The saved screen, with the live position if it is playing a file. */
 	public TvScreen current(ServerLevel level, UUID id) {
 		TvScreen screen = ScreenStorage.of(level).get(id);
+		updateDirect(id);
 		FileSession file = files.get(id);
 		return screen == null || file == null ? screen : screen.withPosition(file.position());
 	}
@@ -278,6 +319,7 @@ public final class ScreenManager implements AutoCloseable {
 
 		TvScreen screen = ScreenStorage.of(level).get(id);
 		files.remove(id);
+		directs.remove(id);
 
 		if (screen != null) {
 			// Watching it again starts from the beginning.
@@ -498,8 +540,15 @@ public final class ScreenManager implements AutoCloseable {
 		}
 
 		sentTracks.remove(key);
+
+		if (screen.media().orElseThrow().kind().isYouTube()) {
+			viewers.put(key, new Watching(session, level.dimension(), null, true));
+			watchDirect(player, level, screen, session);
+			return;
+		}
+
 		StreamRelay relay = relay(level, screen, screen.media().orElseThrow());
-		viewers.put(key, new Watching(session, level.dimension(), relay));
+		viewers.put(key, new Watching(session, level.dimension(), relay, false));
 		StreamRelay.Viewer viewer = new StreamRelay.Viewer() {
 			@Override
 			public void onData(byte[] data, boolean discontinuity) {
@@ -512,12 +561,99 @@ public final class ScreenManager implements AutoCloseable {
 			}
 		};
 
-		if (relay == null && youtube == null && screen.media().orElseThrow().kind().isYouTube()) {
-			viewer.onStatus(StreamStatus.FAILED, "YouTube is turned off on this server");
-		} else if (relay == null) {
+		if (relay == null) {
 			viewer.onStatus(StreamStatus.FAILED, "This account only allows " + screen.maxConnections() + " stream(s) at the same time");
 		} else {
 			relay.addViewer(key, viewer);
+		}
+	}
+
+	private void watchDirect(ServerPlayer player, ServerLevel level, TvScreen screen, int session) {
+		UUID id = screen.id();
+		MediaItem media = screen.media().orElseThrow();
+
+		if (youtube == null) {
+			ServerPlayNetworking.send(player, new Payloads.Status(id, session, StreamStatus.FAILED, "YouTube is turned off on this server"));
+			return;
+		} else if (!ServerPlayNetworking.canSend(player, Payloads.Direct.TYPE)) {
+			ServerPlayNetworking.send(player, new Payloads.Status(id, session, StreamStatus.FAILED, "Update IPTV Screens to version 1.5.0 or later to watch YouTube here"));
+			return;
+		}
+
+		if (!media.isLive()) {
+			DirectVideo direct = directs.computeIfAbsent(id, key -> new DirectVideo(level, new FileSession(screen.position(), screen.audio(), screen.subtitles())));
+			direct.lastViewed = System.nanoTime();
+			direct.update();
+			files.put(id, direct.file);
+			ServerPlayNetworking.send(player, new Payloads.Progress(id, (int) direct.file.position(), (int) direct.file.duration()));
+		}
+
+		ServerPlayNetworking.send(player, new Payloads.Direct(id, session, media.id(), media.isLive(), screen.audio(), screen.subtitles()));
+	}
+
+	/** Somebody opened a YouTube video: now its duration and its languages are known. */
+	public void onDirectReport(ServerPlayer player, Payloads.DirectReport payload) {
+		UUID id = payload.screen();
+		Watching watching = viewers.get(new ViewerKey(player.getUUID(), id));
+		DirectVideo direct = directs.get(id);
+
+		if (watching == null || !watching.direct || direct == null || watching.session != payload.session() || payload.session() != session(id)
+				|| direct.startedAt != 0) {
+			return;
+		}
+
+		if (payload.live()) {
+			MediaItem media = ScreenStorage.of(direct.level).get(id).media().orElseThrow();
+
+			if (ScreenAccess.canUse(player.getPermissionContext())) {
+				play(direct.level, id, new MediaItem(MediaKind.YOUTUBE_LIVE, media.id(), media.name(), media.category(), media.parent(), media.url(), media.image()),
+						0, queues.getOrDefault(id, PlayQueue.EMPTY));
+			}
+		} else if (payload.duration() > 0) {
+			direct.file.setDuration(Math.min(payload.duration(), MAX_DIRECT_SECONDS));
+			direct.file.setTracks(payload.tracks());
+			direct.startedAt = System.nanoTime();
+		}
+	}
+
+	private void updateDirect(UUID id) {
+		DirectVideo direct = directs.get(id);
+
+		if (direct != null) {
+			direct.update();
+		}
+	}
+
+	private void updateDirects() {
+		for (ViewerKey key : viewers.keySet()) {
+			DirectVideo direct = directs.get(key.screen);
+
+			if (direct != null) {
+				direct.lastViewed = System.nanoTime();
+			}
+		}
+
+		closeDirects(RELAY_LINGER_NANOS);
+
+		for (Map.Entry<UUID, DirectVideo> entry : List.copyOf(directs.entrySet())) {
+			entry.getValue().update();
+
+			if (entry.getValue().hasEnded()) {
+				onFileEnded(entry.getValue().level, entry.getKey(), entry.getValue().file);
+			}
+		}
+	}
+
+	/** Stops the videos that nobody has been watching for some time, which continue from there later. */
+	private void closeDirects(long afterNanos) {
+		for (Map.Entry<UUID, DirectVideo> entry : List.copyOf(directs.entrySet())) {
+			UUID id = entry.getKey();
+
+			if (viewers.keySet().stream().noneMatch(key -> key.screen.equals(id)) && System.nanoTime() - entry.getValue().lastViewed >= afterNanos) {
+				savePosition(id);
+				files.remove(id);
+				directs.remove(id);
+			}
 		}
 	}
 
@@ -535,11 +671,7 @@ public final class ScreenManager implements AutoCloseable {
 			return existing;
 		}
 
-		if (media.kind().isYouTube() && youtube == null) {
-			return null;
-		}
-
-		if (screen.maxConnections() > 0 && !media.kind().isYouTube()) {
+		if (screen.maxConnections() > 0) {
 			// Make room by dropping the streams of this account that nobody watches anymore.
 			closeRelays((other, relay) -> other.source.equals(key.source) && !relay.hasViewers());
 			long active = relays.keySet().stream().filter(other -> other.source.equals(key.source)).count();
@@ -552,19 +684,17 @@ public final class ScreenManager implements AutoCloseable {
 		StreamRelay relay;
 
 		if (media.isLive()) {
-			relay = media.kind().isYouTube() ? StreamRelay.live(youtube.live(media), media.name()) : StreamRelay.live(media.url(), media.name());
+			relay = StreamRelay.live(media.url(), media.name());
 		} else {
 			FileSession file = new FileSession(screen.position(), screen.audio(), screen.subtitles());
 			files.put(screen.id(), file);
 			Runnable onEnded = () -> server.execute(() -> onFileEnded(level, screen.id(), file));
-			relay = media.kind().isYouTube() ? StreamRelay.file(youtube.files(media), media.name(), file, onEnded)
-					: StreamRelay.file(media.url(), media.name(), file, onEnded);
+			relay = StreamRelay.file(media.url(), media.name(), file, onEnded);
 		}
 
 		relays.put(key, relay);
 		closing.removeIf(old -> !old.relay.isRunning());
-		// YouTube has no limit of connections to wait for.
-		relay.start(closing.stream().filter(old -> old.source.equals(key.source) && !media.kind().isYouTube()).map(Closing::relay).toList());
+		relay.start(closing.stream().filter(old -> old.source.equals(key.source)).map(Closing::relay).toList());
 		return relay;
 	}
 
@@ -587,11 +717,13 @@ public final class ScreenManager implements AutoCloseable {
 
 	private void closeFile(UUID screen) {
 		// The caller already stored the position it wants.
+		directs.remove(screen);
 		files.remove(screen);
 		closeRelays((key, relay) -> screen.equals(key.screen));
 	}
 
 	private void savePosition(UUID id) {
+		updateDirect(id);
 		FileSession file = files.get(id);
 
 		if (file != null) {
@@ -620,6 +752,7 @@ public final class ScreenManager implements AutoCloseable {
 		sentTracks.keySet().removeIf(key -> key.player.equals(player.getUUID()));
 		// Do not wait for a tick: an empty server can stop ticking.
 		closeRelays((key, relay) -> !relay.hasViewers());
+		closeDirects(0);
 	}
 
 	private void stopViewers(UUID screen) {
@@ -656,6 +789,7 @@ public final class ScreenManager implements AutoCloseable {
 		if (++ticks % 20 == 0) {
 			removeBrokenScreens();
 			updateViewers();
+			updateDirects();
 			sendProgress();
 			closeIdleMenus();
 			List.copyOf(menus.values()).forEach(open -> open.menu.tick());
@@ -698,7 +832,7 @@ public final class ScreenManager implements AutoCloseable {
 			if (screen == null || !inRange(player, screen)) {
 				viewers.remove(key);
 				detach(key, watching);
-			} else if (watching.relay == null && ticks % 60 == 0) {
+			} else if (watching.relay == null && !watching.direct && ticks % 60 == 0) {
 				watch(player, key, watching.session);
 			}
 		}
@@ -743,6 +877,7 @@ public final class ScreenManager implements AutoCloseable {
 	public void close() {
 		closeRelays((key, relay) -> true);
 		viewers.clear();
+		closeDirects(0);
 		menus.clear();
 	}
 }

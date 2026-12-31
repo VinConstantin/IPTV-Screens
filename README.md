@@ -62,10 +62,11 @@ All of them act on the screen you are looking at.
 
 Choose **YouTube** in the menu of a screen to browse topics, or search for videos, channels, playlists and livestreams. Pasting a link works too. Without an IPTV playlist, `/iptv youtube` sets up a screen that only has YouTube.
 
-- **First use:** the server needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which are not in the mod. Nothing is downloaded until somebody allowed to set up screens chooses **Set up YouTube**. The server (your own computer in singleplayer) then gets them from their official GitHub releases, about 70 MB, checks their SHA-256 checksums, and keeps them in `iptv-screens/youtube` in the game folder. yt-dlp is updated from the same place. Players joining a server download nothing.
-- **Starting a video takes about 10 seconds**, because YouTube makes the server wait. Jumping inside it is quick.
-- Up to 1080p, in H.264. Subtitles written by the author work, automatic captions do not.
-- Private, age-restricted and members-only videos do not play. YouTube often blocks servers hosted in data centers ("confirm you're not a bot"); the mod does not work around that.
+- **Every player's own computer gets the videos.** The Minecraft server only finds them and keeps everybody at the same moment, so it needs almost no bandwidth, and it does not matter if YouTube refuses the server.
+- **First use:** this needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which are not in the mod. Nothing is downloaded without asking: somebody allowed to set up screens chooses **Set up YouTube** for the server, and each player clicks **Download** on the screen the first time. They come from their official GitHub releases, about 70 MB, are checked against their SHA-256 checksums, and stay in `iptv-screens/youtube` in the game folder. yt-dlp is updated from the same place. In singleplayer, once is enough.
+- **Starting a video takes about 10 seconds**, because YouTube makes everybody wait. Jumping inside it is quick.
+- Up to 1080p, in H.264, limited by the **Max Quality** of each player. Subtitles written by the author work, automatic captions do not.
+- Private, age-restricted and members-only videos do not play. There is no way to log in. YouTube can also refuse a player for a while ("confirm you're not a bot"), for example behind a VPN.
 - YouTube changes often, so this can stop working until yt-dlp is updated.
 - **This is not an official YouTube feature.** YouTube's terms of service do not allow watching videos outside of its own player without permission. Whether to use it is your decision; set `youtube` to `false` in `config/minecraftiptv-server.json` to turn it off.
 
@@ -82,7 +83,6 @@ Choose **YouTube** in the menu of a screen to browse topics, or search for video
 | `maxScreenSize` | 64 | Largest side of a screen, in blocks |
 | `maxViewDistance` | 128 | No video is sent to players further than this |
 | `youtube` | true | Whether screens can play YouTube |
-| `youtubeMaxQuality` | 1080 | Best YouTube picture, in lines (144 to 1080); less needs less bandwidth |
 
 Permission mods can use the nodes `minecraftiptv:setup` and `minecraftiptv:use` instead of these levels. The owner of a singleplayer world can always do everything.
 
@@ -92,11 +92,11 @@ Permission mods can use the nodes `minecraftiptv:setup` and `minecraftiptv:use` 
 - Your default playlist is also saved **unencrypted**, in `config/minecraftiptv-client.json` on your computer. It is sent to the Minecraft server when you type `/iptv`, so only do that on servers you trust.
 - The language and the subtitles are the same for everybody in front of the screen, except the language of live channels, which each player chooses.
 - When nobody is close to a screen, or on the server, its stream is closed. Movies and episodes continue from the same position when somebody comes back.
-- The server sends the video to each viewer: expect 3 to 8 Mbit/s per player for HD.
+- The server sends the video to each viewer, except for YouTube: expect 3 to 8 Mbit/s per player for HD.
 - One account usually allows one stream at a time, so two screens with different channels need an account with two connections. Two screens on the same channel share one.
 - Live channels must be MPEG-TS or unencrypted HLS. Movies can be MKV, MP4, AVI... with H.264, H.265 or MPEG video. AV1 and VP9 movies are not supported.
 - Text (SRT, ASS...) and picture (PGS, DVD) subtitles inside movies and episodes work. Those of live channels do not.
-- Update the server and every player to 1.4 together. Version 1.0 cannot talk to later versions, and older versions do not know YouTube.
+- Update the server and every player to 1.5 together: with older versions, YouTube only works if the server itself can open the videos. Version 1.0 cannot talk to later versions, and older versions do not know YouTube.
 - Only use playlists you have the right to watch and to show to others.
 
 ## Building

@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
@@ -47,6 +49,8 @@ final class YouTubeTools implements YouTube.Backend {
 	private static final Duration MIN_UPDATE_INTERVAL = Duration.ofHours(1);
 	private static final int MAX_PROCESSES = 3;
 
+	private static final Map<Path, YouTubeTools> SHARED = new ConcurrentHashMap<>();
+
 	private final Path folder;
 	private final Path ytDlp;
 	private final Path deno;
@@ -58,9 +62,13 @@ final class YouTubeTools implements YouTube.Backend {
 	/** An update takes all of them, so that nothing runs meanwhile. */
 	private final Semaphore processes = new Semaphore(MAX_PROCESSES, true);
 
-	YouTubeTools(Path folder) {
-		// Programs are started from another folder than the game.
-		this.folder = folder = folder.toAbsolutePath().normalize();
+	/** In singleplayer, the server and the player use the same ones: neither may update them while the other runs them. */
+	static YouTubeTools in(Path folder) {
+		return SHARED.computeIfAbsent(folder.toAbsolutePath().normalize(), YouTubeTools::new);
+	}
+
+	private YouTubeTools(Path folder) {
+		this.folder = folder;
 		String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
 		String arch = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
 		boolean arm = arch.equals("aarch64") || arch.equals("arm64");
@@ -95,7 +103,7 @@ final class YouTubeTools implements YouTube.Backend {
 	@Override
 	public synchronized void install(IntConsumer percent) throws IOException {
 		if (ytDlpAsset == null) {
-			throw new PlaylistException("YouTube is not available on this kind of server");
+			throw new PlaylistException("YouTube is not available on this kind of computer");
 		}
 
 		if (isReady()) {
@@ -143,6 +151,11 @@ final class YouTubeTools implements YouTube.Backend {
 		}
 
 		return matcher.group().toLowerCase(Locale.ROOT);
+	}
+
+	@Override
+	public String fetch(String url) throws IOException {
+		return text(url);
 	}
 
 	private static String text(String url) throws IOException {
@@ -267,7 +280,7 @@ final class YouTubeTools implements YouTube.Backend {
 	@Override
 	public String run(List<String> arguments) throws IOException {
 		if (!isReady()) {
-			throw new PlaylistException("YouTube is not set up on this server yet");
+			throw new PlaylistException("YouTube is not set up yet");
 		}
 
 		update(UPDATE_INTERVAL);

@@ -35,6 +35,8 @@ public final class Payloads {
 		PayloadTypeRegistry.clientboundPlay().register(Tracks.TYPE, Tracks.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(Menu.TYPE, Menu.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(Image.TYPE, Image.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Direct.TYPE, Direct.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(DirectReport.TYPE, DirectReport.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(ImageRequest.TYPE, ImageRequest.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(Setup.TYPE, Setup.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(Watch.TYPE, Watch.CODEC);
@@ -88,6 +90,53 @@ public final class Payloads {
 
 		@Override
 		public Type<Status> type() {
+			return TYPE;
+		}
+	}
+
+	/**
+	 * Server to client: get this YouTube video yourself, instead of receiving {@link Data}. The position follows in {@link Progress}.
+	 *
+	 * @param video its id
+	 */
+	public record Direct(UUID screen, int session, String video, boolean live, Optional<MediaTracks.Choice> audio, Optional<MediaTracks.Choice> subtitles)
+			implements CustomPacketPayload {
+		public static final Type<Direct> TYPE = new Type<>(MinecraftIptv.id("direct"));
+		static final StreamCodec<ByteBuf, Direct> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Direct::screen,
+				ByteBufCodecs.VAR_INT, Direct::session,
+				ByteBufCodecs.stringUtf8(MAX_TEXT), Direct::video,
+				ByteBufCodecs.BOOL, Direct::live,
+				ByteBufCodecs.optional(MediaTracks.Choice.STREAM_CODEC), Direct::audio,
+				ByteBufCodecs.optional(MediaTracks.Choice.STREAM_CODEC), Direct::subtitles,
+				Direct::new
+		);
+
+		@Override
+		public Type<Direct> type() {
+			return TYPE;
+		}
+	}
+
+	/**
+	 * Client to server: the video of a {@link Direct} starts now, which the server cannot know.
+	 *
+	 * @param live whether it is a livestream after all, so it has no duration
+	 * @param duration in seconds
+	 */
+	public record DirectReport(UUID screen, int session, boolean live, int duration, MediaTracks tracks) implements CustomPacketPayload {
+		public static final Type<DirectReport> TYPE = new Type<>(MinecraftIptv.id("direct_report"));
+		static final StreamCodec<ByteBuf, DirectReport> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, DirectReport::screen,
+				ByteBufCodecs.VAR_INT, DirectReport::session,
+				ByteBufCodecs.BOOL, DirectReport::live,
+				ByteBufCodecs.VAR_INT, DirectReport::duration,
+				MediaTracks.CODEC, DirectReport::tracks,
+				DirectReport::new
+		);
+
+		@Override
+		public Type<DirectReport> type() {
 			return TYPE;
 		}
 	}

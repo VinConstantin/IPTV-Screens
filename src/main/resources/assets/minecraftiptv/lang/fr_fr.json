@@ -135,6 +135,8 @@
 	"minecraftiptv.menu.youtube.setup": "Installer YouTube (télécharge environ 70 Mo)",
 	"minecraftiptv.menu.youtube.setup.detail": "Utilise yt-dlp et Deno, depuis leurs sites officiels",
 	"minecraftiptv.menu.youtube.installing.loading": "Téléchargement pour YouTube : %s %%",
+	"minecraftiptv.menu.youtube.accept": "Télécharger",
+	"minecraftiptv.screen.youtube_setup": "YouTube arrive directement sur ton ordinateur. La première fois, il faut yt-dlp et Deno (environ 70 Mo).",
 	"minecraftiptv.menu.youtube.channel": "Chaîne",
 	"minecraftiptv.menu.youtube.playlist": "Playlist",
 	"minecraftiptv.menu.youtube.topic.music": "Musique",

@@ -16,6 +16,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,6 +46,7 @@ public final class YouTube {
 	private static final long DETAILS_AGE_NANOS = TimeUnit.HOURS.toNanos(3);
 	/** After a failure, more recent addresses are not looked for again: they would have to wait again. */
 	private static final long MIN_DETAILS_AGE_NANOS = TimeUnit.SECONDS.toNanos(20);
+	private static final long FAILED_DETAILS_AGE_NANOS = TimeUnit.SECONDS.toNanos(45);
 	private static final long MAX_WAIT_SECONDS = 60;
 	private static final Pattern VIDEO_ID = Pattern.compile("[\\w-]{11}");
 	private static final Pattern LIST_ID = Pattern.compile("[\\w-]{13,64}");
@@ -63,6 +65,9 @@ public final class YouTube {
 		boolean update() throws IOException;
 
 		String run(List<String> arguments) throws IOException;
+
+		/** Reads a small page. */
+		String fetch(String url) throws IOException;
 	}
 
 	/**
@@ -79,6 +84,13 @@ public final class YouTube {
 
 		public boolean isPlaylist() {
 			return listing.startsWith("playlist?");
+		}
+	}
+
+	/** What was thought to be a video is a livestream. */
+	public static final class LiveNowException extends PlaylistException {
+		private LiveNowException() {
+			super("This video is live now");
 		}
 	}
 
@@ -119,14 +131,14 @@ public final class YouTube {
 	private final Executor executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("iptv-youtube-", 0).factory());
 	private final Map<String, Cached<List<Result>>> listings = new LinkedHashMap<>();
 	private final Map<String, Cached<Details>> details = new LinkedHashMap<>();
-	private final int maxQuality;
+	private final IntSupplier maxQuality;
 	private volatile Backend backend;
 	private CompletableFuture<Void> installation;
 	private volatile int installed;
 
 	/** @param maxQuality lines of the best picture to use, such as 1080 */
-	public YouTube(Path folder, int maxQuality) {
-		this.backend = new YouTubeTools(folder);
+	public YouTube(Path folder, IntSupplier maxQuality) {
+		this.backend = YouTubeTools.in(folder);
 		this.maxQuality = maxQuality;
 	}
 
@@ -155,6 +167,15 @@ public final class YouTube {
 		return installation;
 	}
 
+	public synchronized boolean isInstalling() {
+		return installation != null && !installation.isDone();
+	}
+
+	/** Why the last installation failed, or null. */
+	public synchronized Throwable installationProblem() {
+		return installation != null && installation.isCompletedExceptionally() ? installation.exceptionNow() : null;
+	}
+
 	/** Progress of the installation, in percent. */
 	public int installed() {
 		return installed;
@@ -175,9 +196,12 @@ public final class YouTube {
 	}
 
 	private <T> CompletableFuture<T> cached(Map<String, Cached<T>> cache, String key, long maxAge, Task<T> task) {
+		// A screen tries again by itself, and asking too often makes YouTube refuse for longer.
+		long failureAge = (Object) cache == details ? FAILED_DETAILS_AGE_NANOS : 0;
+
 		synchronized (cache) {
 			long now = System.nanoTime();
-			cache.values().removeIf(old -> now - old.createdAt > maxAge || old.future.isCompletedExceptionally());
+			cache.values().removeIf(old -> now - old.createdAt > (old.future.isCompletedExceptionally() ? failureAge : maxAge));
 			Cached<T> existing = cache.get(key);
 
 			if (existing == null) {
@@ -203,7 +227,7 @@ public final class YouTube {
 		Matcher channel = CHANNEL_LINK.matcher(query);
 
 		if (video.matches()) {
-			return details(video.group(1)).thenApply(found -> List.of(new Result(found.item, "", found.item.name(), found.item.image(), 0)));
+			return cached(listings, "video " + video.group(1), LISTING_AGE_NANOS, () -> List.of(describe(video.group(1))));
 		} else if (list.matches()) {
 			return browse("playlist?list=" + list.group(1));
 		} else if (channel.matches()) {
@@ -211,6 +235,30 @@ public final class YouTube {
 		}
 
 		return listing("results?search_query=" + encode(query));
+	}
+
+	/** The site gives the title of a video to anybody, unlike the video itself. */
+	private Result describe(String id) throws IOException {
+		String name = "YouTube - " + id;
+		String channel = "";
+
+		try {
+			JsonObject answer = json(backend.fetch(SITE + "oembed?format=json&url=" + encode(SITE + "watch?v=" + id)));
+			name = string(answer, "title").isBlank() ? name : string(answer, "title");
+			channel = string(answer, "author_name");
+		} catch (PlaylistException e) {
+			if (e.httpStatus() == 400 || e.httpStatus() == 404) {
+				throw new PlaylistException("YouTube: Video unavailable");
+			} else if (e.httpStatus() != 401 && e.httpStatus() != 403) {
+				throw e;
+			}
+
+			// Its author does not want it on other sites, which includes the title. It may still play.
+		}
+
+		// Whether it is live is only known once somebody opens it.
+		MediaItem video = video(id, name, channel, false);
+		return new Result(video, "", name, video.image(), 0);
 	}
 
 	/** Whether the text is a link to a playlist, whose videos follow each other. */
@@ -313,17 +361,15 @@ public final class YouTube {
 			return CompletableFuture.failedFuture(new PlaylistException("This is not a YouTube video"));
 		}
 
-		return cached(details, id, DETAILS_AGE_NANOS, () -> parseDetails(run(List.of("--no-playlist", "-J", SITE + "watch?v=" + id)), maxQuality));
+		int quality = maxQuality.getAsInt();
+		return cached(details, id + " " + quality, DETAILS_AGE_NANOS, () -> parseDetails(run(List.of("--no-playlist", "-J", SITE + "watch?v=" + id)), quality));
 	}
 
 	private Details await(String id, boolean again) throws IOException {
 		if (again) {
 			synchronized (details) {
-				Cached<Details> old = details.get(id);
-
-				if (old != null && old.future.isDone() && System.nanoTime() - old.createdAt > MIN_DETAILS_AGE_NANOS) {
-					details.remove(id);
-				}
+				details.entrySet().removeIf(old -> old.getKey().startsWith(id + " ") && old.getValue().future.isDone()
+						&& !old.getValue().future.isCompletedExceptionally() && System.nanoTime() - old.getValue().createdAt > MIN_DETAILS_AGE_NANOS);
 			}
 		}
 
@@ -354,8 +400,10 @@ public final class YouTube {
 				Details found = await(item.id(), again);
 				again = true;
 
-				if (found.files == null) {
-					throw new PlaylistException(found.liveUrl.isEmpty() ? "This video has no compatible format" : "This video is live now: search for it again");
+				if (!found.liveUrl.isEmpty()) {
+					throw new LiveNowException();
+				} else if (found.files == null) {
+					throw new PlaylistException("This video has no compatible format");
 				}
 
 				return found.files;

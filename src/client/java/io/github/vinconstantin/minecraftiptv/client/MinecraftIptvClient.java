@@ -7,14 +7,17 @@ import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.fabricmc.loader.api.FabricLoader;
 
 import io.github.vinconstantin.minecraftiptv.client.gui.PlaylistScreen;
 import io.github.vinconstantin.minecraftiptv.media.Natives;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
+import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 
 public class MinecraftIptvClient implements ClientModInitializer {
 	private static ClientConfig config;
 	private static ClientScreens screens;
+	private static YouTube youtube;
 	private static boolean playlistRequested;
 
 	public static ClientConfig config() {
@@ -23,6 +26,11 @@ public class MinecraftIptvClient implements ClientModInitializer {
 
 	public static ClientScreens screens() {
 		return screens;
+	}
+
+	/** Gets the videos for this player. Nothing is downloaded before they agree on a screen. */
+	public static YouTube youtube() {
+		return youtube;
 	}
 
 	/** The command alone uses the default playlist, or asks for it the first time. */
@@ -46,9 +54,11 @@ public class MinecraftIptvClient implements ClientModInitializer {
 		Natives.load();
 		config = ClientConfig.load();
 		screens = new ClientScreens(config);
+		youtube = new YouTube(FabricLoader.getInstance().getGameDir().resolve("iptv-screens").resolve("youtube"), () -> config.maxQuality);
 
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Screens.TYPE, (payload, context) -> screens.onScreens(payload));
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Status.TYPE, (payload, context) -> screens.onStatus(payload));
+		ClientPlayNetworking.registerGlobalReceiver(Payloads.Direct.TYPE, (payload, context) -> screens.onDirect(payload));
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Data.TYPE, (payload, context) -> screens.onData(payload));
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Progress.TYPE, (payload, context) -> screens.onProgress(payload));
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Menu.TYPE, (payload, context) -> screens.onMenu(payload));

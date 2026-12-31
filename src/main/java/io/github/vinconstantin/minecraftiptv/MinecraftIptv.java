@@ -66,5 +66,6 @@ public class MinecraftIptv implements ModInitializer {
 		ServerPlayNetworking.registerGlobalReceiver(Payloads.ImageRequest.TYPE, (payload, context) -> screens().onImageRequest(context.player(), payload));
 		ServerPlayNetworking.registerGlobalReceiver(Payloads.Setup.TYPE, (payload, context) -> IptvCommand.onSetup(context.player(), payload));
 		ServerPlayNetworking.registerGlobalReceiver(Payloads.Ack.TYPE, (payload, context) -> screens().onAck(context.player(), payload));
+		ServerPlayNetworking.registerGlobalReceiver(Payloads.DirectReport.TYPE, (payload, context) -> screens().onDirectReport(context.player(), payload));
 	}
 }

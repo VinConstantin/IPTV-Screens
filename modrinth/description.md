@@ -53,10 +53,11 @@ On a server, creating, refreshing and removing screens needs operator permission
 
 Choose **YouTube** in the menu of a screen to browse topics, or search for videos, channels, playlists and livestreams. Pasting a link works too. Without an IPTV playlist, `/iptv youtube` sets up a screen that only has YouTube.
 
-- **First use:** the server needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which are not in the mod. Nothing is downloaded until somebody allowed to set up screens chooses **Set up YouTube**. The server (your own computer in singleplayer) then gets them from their official GitHub releases, about 70 MB, checks their SHA-256 checksums, and keeps them in `iptv-screens/youtube` in the game folder. yt-dlp is updated from the same place. Players joining a server download nothing.
-- **Starting a video takes about 10 seconds**, because YouTube makes the server wait. Jumping inside it is quick.
-- Up to 1080p, in H.264. Subtitles written by the author work, automatic captions do not.
-- Private, age-restricted and members-only videos do not play. YouTube often blocks servers hosted in data centers ("confirm you're not a bot"); the mod does not work around that.
+- **Every player's own computer gets the videos.** The Minecraft server only finds them and keeps everybody at the same moment, so it needs almost no bandwidth, and it does not matter if YouTube refuses the server.
+- **First use:** this needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which are not in the mod. Nothing is downloaded without asking: somebody allowed to set up screens chooses **Set up YouTube** for the server, and each player clicks **Download** on the screen the first time. They come from their official GitHub releases, about 70 MB, are checked against their SHA-256 checksums, and stay in `iptv-screens/youtube` in the game folder. yt-dlp is updated from the same place. In singleplayer, once is enough.
+- **Starting a video takes about 10 seconds**, because YouTube makes everybody wait. Jumping inside it is quick.
+- Up to 1080p, in H.264, limited by the **Max Quality** of each player. Subtitles written by the author work, automatic captions do not.
+- Private, age-restricted and members-only videos do not play. There is no way to log in. YouTube can also refuse a player for a while ("confirm you're not a bot"), for example behind a VPN.
 - YouTube changes often, so this can stop working until yt-dlp is updated.
 - **This is not an official YouTube feature.** YouTube's terms of service do not allow watching videos outside of its own player without permission. Whether to use it is your decision; set `youtube` to `false` in `config/minecraftiptv-server.json` to turn it off.
 
@@ -64,7 +65,7 @@ Choose **YouTube** in the menu of a screen to browse topics, or search for video
 
 Hold **T + V** for half a second (you can choose other keys), or use the configure button in [Mod Menu](https://modrinth.com/mod/modmenu), to open your personal settings. By default, the 2 closest screens play at up to 720p. If the game stutters, lower **Max Quality** or **Screens at Once**.
 
-Server owners can edit `config/minecraftiptv-server.json` to change the permission levels, the maximum screen size, the maximum viewing distance and YouTube (on or off, and its best quality).
+Server owners can edit `config/minecraftiptv-server.json` to change the permission levels, the maximum screen size, the maximum viewing distance and YouTube (on or off).
 
 ## Requirements
 
@@ -81,10 +82,10 @@ The download is large because it includes FFmpeg for all of these systems.
 
 ## Privacy and network use
 
-- The Minecraft server, or your own computer in singleplayer, connects to the playlist and stream addresses you enter. It then sends the video to players in range, so a busy server needs enough upload bandwidth.
+- The Minecraft server, or your own computer in singleplayer, connects to the playlist and stream addresses you enter. It then sends the video, except for YouTube, to players in range, so a busy server needs enough upload bandwidth.
 - Your playlist address, username and password are not sent to other players. They are saved unencrypted in the world folder, so **remove your screens before sharing a world**.
 - Your default playlist is saved unencrypted on your computer. It is sent to the Minecraft server when you type `/iptv`, so only do that on servers you trust.
-- If YouTube was set up, the server also connects to YouTube for searches, pictures and videos, and to GitHub for yt-dlp and Deno.
+- If YouTube was set up, the server also connects to YouTube for searches, titles and pictures. The computer of each player who accepted the download connects to YouTube directly for the videos, so **YouTube sees their IP address**. Both connect to GitHub for yt-dlp and Deno.
 - If your provider limits simultaneous connections, each different channel being watched counts as one.
 
 ## Credits

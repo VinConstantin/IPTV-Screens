@@ -44,6 +44,13 @@ public record MediaTracks(List<Track> audios, List<Track> subtitles, int audio, 
 				Codec.INT.fieldOf("index").forGetter(Choice::index)
 		).apply(i, Choice::new));
 
+		public static final StreamCodec<ByteBuf, Choice> STREAM_CODEC = StreamCodec.composite(
+				ByteBufCodecs.STRING_UTF8, Choice::language,
+				ByteBufCodecs.STRING_UTF8, Choice::title,
+				ByteBufCodecs.VAR_INT, Choice::index,
+				Choice::new
+		);
+
 		public static Choice of(List<Track> tracks, int index) {
 			Track track = tracks.get(index);
 			return new Choice(track.language, track.title, index);
