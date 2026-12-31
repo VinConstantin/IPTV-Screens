@@ -37,6 +37,7 @@ final class FakeProvider implements AutoCloseable {
 		server.createContext("/live/", exchange -> stream(exchange, true));
 		server.createContext("/movie/", exchange -> stream(exchange, false));
 		server.createContext("/series/", exchange -> stream(exchange, false));
+		server.createContext("/youtube/", this::youtube);
 		server.start();
 	}
 
@@ -48,6 +49,26 @@ final class FakeProvider implements AutoCloseable {
 		try (InputStream in = FakeProvider.class.getResourceAsStream("/media/" + name)) {
 			return in.readAllBytes();
 		}
+	}
+
+	/** The files of a video. Like the real site, it wants to be asked for pieces. */
+	private void youtube(HttpExchange exchange) throws IOException {
+		byte[] file = media(exchange.getRequestURI().getPath().substring("/youtube/".length()));
+		String range = exchange.getRequestHeaders().getFirst("Range");
+		int dash = range == null ? -1 : range.indexOf('-');
+
+		if (range == null || dash == range.length() - 1) {
+			exchange.sendResponseHeaders(200, file.length);
+			exchange.getResponseBody().write(file);
+		} else {
+			int start = Integer.parseInt(range.substring("bytes=".length(), dash));
+			int end = Math.min(file.length - 1, Integer.parseInt(range.substring(dash + 1)));
+			exchange.getResponseHeaders().add("Content-Range", "bytes " + start + "-" + end + "/" + file.length);
+			exchange.sendResponseHeaders(206, end - start + 1);
+			exchange.getResponseBody().write(file, start, end - start + 1);
+		}
+
+		exchange.close();
 	}
 
 	/** A colored picture: /art/<width>x<height>/<color>.png */

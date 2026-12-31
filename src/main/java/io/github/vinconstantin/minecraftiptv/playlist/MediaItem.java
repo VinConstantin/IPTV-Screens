@@ -4,7 +4,7 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 /**
- * A channel, a movie, a TV show or an episode.
+ * A channel, a movie, a TV show, an episode or a YouTube video.
  *
  * @param category name of the category, or of the show for an episode
  * @param parent for an episode, the id of its show
@@ -23,7 +23,7 @@ public record MediaItem(MediaKind kind, String id, String name, String category,
 	).apply(i, MediaItem::new));
 
 	public boolean isLive() {
-		return kind == MediaKind.LIVE;
+		return kind == MediaKind.LIVE || kind == MediaKind.YOUTUBE_LIVE;
 	}
 
 	/** Whether both are the same thing, even if the playlist changed its name or address. */

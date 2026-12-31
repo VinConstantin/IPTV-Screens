@@ -2,6 +2,7 @@ package io.github.vinconstantin.minecraftiptv.client;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
@@ -54,11 +55,30 @@ public class ScreenGameTest implements FabricClientGameTest {
 			return;
 		}
 
+		String realYouTube = System.getenv("IPTV_TEST_YOUTUBE");
+
+		if (realYouTube != null) {
+			testRealYouTube(realYouTube.split(";"));
+			return;
+		}
+
 		try (FakeProvider provider = new FakeProvider()) {
 			this.provider = provider;
 
 			if ("dedicated".equals(System.getenv("IPTV_TEST_PART"))) {
 				testDedicatedServer();
+				return;
+			}
+
+			if ("youtube".equals(System.getenv("IPTV_TEST_PART"))) {
+				try (TestSingleplayerContext world = context.worldBuilder().create()) {
+					world.getConnection().waitForChunksRender();
+					buildWall(world.getServer());
+					command("iptv " + provider.url() + " " + FakeProvider.USER + " " + FakeProvider.PASSWORD);
+					await("screen", 20, () -> screen() != null && screen().menu() != null);
+					testYouTube(world.getServer());
+				}
+
 				return;
 			}
 
@@ -72,6 +92,7 @@ public class ScreenGameTest implements FabricClientGameTest {
 				testLive();
 				testMovie();
 				testSeriesAndSearch();
+				testYouTube(world.getServer());
 				testOptions();
 				command("iptv movie bars");
 				await("movie before leaving", 40, () -> screen().isShowingVideo() && screen().info().title().startsWith("Bars"));
@@ -176,6 +197,13 @@ public class ScreenGameTest implements FabricClientGameTest {
 					MinecraftIptv.LOGGER.info("[test] tracks {}", tracks);
 					openLanguages();
 					screenshot("real-languages-" + i);
+
+					if (screen().duration() > 600) {
+						// Nobody talks at the beginning of most movies.
+						int opening = screen().info().session();
+						command("iptv seek " + (int) (screen().duration() / 3));
+						await("jump", 60, () -> screen().info().session() != opening && screen().isShowingVideo());
+					}
 
 					for (int subtitle = 0; subtitle < Math.min(tracks.subtitles().size(), 3); subtitle++) {
 						int wanted = subtitle;
@@ -334,6 +362,13 @@ public class ScreenGameTest implements FabricClientGameTest {
 		int session = screen().info().session();
 		openLanguages();
 		screenshot("4-languages");
+
+		for (int i = 0; i < 100 && context.computeOnClient(client -> ScreenUi.of(screen0(), null, -1, -1).buttons().stream()
+				.noneMatch(box -> box.action() == action && box.value() == index)); i++) {
+			context.getInput().scroll(-1);
+			context.waitTick();
+		}
+
 		clickButton(box -> box.action() == action && box.value() == index);
 		await(action + " " + index, 40, () -> screen().info().session() != session && screen().isShowingVideo()
 				&& (action == ScreenAction.SET_AUDIO ? screen().tracks().audio() : screen().tracks().subtitle()) == index);
@@ -377,6 +412,122 @@ public class ScreenGameTest implements FabricClientGameTest {
 		context.getInput().pressKey(InputConstants.KEY_RETURN);
 		await("search results", 10, () -> hasRow("Bars, the Movie (2026)"));
 		screenshot("5-search");
+	}
+
+	private void testYouTube(TestServerContext server) {
+		server.runOnServer(ignored -> MinecraftIptv.screens().youtube().setBackend(new FakeYouTube(provider)));
+		command("iptv menu");
+		await("menu", 10, () -> screen().menu() != null);
+		openTab(Tab.YOUTUBE);
+		screenshot("8-youtube-setup");
+		clickButton(box -> box.action() == ScreenAction.MENU_ENTRY && box.value() == 0);
+		await("topics", 10, () -> hasRow("Gaming"));
+		screenshot("8-youtube");
+		String label = context.computeOnClient(client -> Component.translatable("minecraftiptv.menu.youtube.search").getString());
+		clickButton(box -> box.label().equals(label));
+		await("search box", 5, () -> context.computeOnClient(client -> client.gui.screen() instanceof SearchScreen));
+		context.getInput().typeChars("bars & \"quotes\" é");
+		context.waitTick();
+		context.takeScreenshot("8-youtube-search-box");
+		context.getInput().pressKey(InputConstants.KEY_RETURN);
+		await("videos", 10, () -> hasRow("Video 2") && !hasRow("Not Yet"));
+		screenshot("8-youtube-results");
+		clickRow("Some Channel");
+		await("videos of the channel", 10, () -> hasRow("Video 5"));
+		clickButton(box -> box.action() == ScreenAction.MENU_BACK);
+		await("results", 10, () -> hasRow("Video 2"));
+		clickRow("Video 1");
+		await("YouTube video", 40, () -> screen().isShowingVideo() && screen().info().title().equals("Video 1") && screen().duration() > 0);
+		check(Math.abs(screen().duration() - 90) <= 1, "wrong duration " + screen().duration());
+		check(screen().tracks().audios().stream().map(MediaTracks.Track::language).toList().equals(List.of("en", "fr"))
+				&& screen().tracks().audio() == 0 && screen().tracks().subtitles().size() == 1, "wrong tracks " + screen().tracks());
+		long samples = MinecraftIptvClient.screens().playedSamples();
+		await("sound of YouTube", 10, () -> MinecraftIptvClient.screens().playedSamples() > samples + 48_000 || !hasSoundCard());
+		selectTrack(ScreenAction.SET_SUBTITLES, 0);
+		command("iptv seek 45");
+		await("jump in YouTube", 40, () -> screen().isShowingVideo() && screen().position() >= 40 && screen().position() < 60);
+		await("YouTube subtitles", 15, () -> hasSubtitle("Subtitle"));
+		String text = screen().subtitles().getFirst().cue().text();
+		int number = Integer.parseInt(text.split("\n")[0].replaceAll("\\D", ""));
+		check(Math.abs(screen().position() - (5 * number - 2.5)) < 5, text + " at " + screen().position());
+		selectTrack(ScreenAction.SET_AUDIO, 1);
+		openControls();
+		screenshot("8-youtube-video");
+		openControls();
+		clickButton(box -> box.action() == ScreenAction.STEP && box.value() == 1);
+		await("next video of the list", 40, () -> screen().info().title().equals("Video 2") && screen().isShowingVideo());
+
+		command("iptv youtube https://youtu.be/video_____4?t=5");
+		await("video from a link", 40, () -> screen().info().title().equals("Video 4") && screen().isShowingVideo());
+		command("iptv youtube https://www.youtube.com/playlist?list=PL01234567890123");
+		await("first video of a playlist", 40, () -> screen().info().title().equals("Video 3") && screen().isShowingVideo());
+
+		// The videos of a playlist follow each other.
+		command("iptv seek 85");
+		await("second video of the playlist", 40, () -> screen().info().title().equals("Video 4") && screen().isShowingVideo());
+		command("iptv menu");
+		await("menu", 10, () -> screen().menu() != null);
+		check(hasRow("Video 4"), "recent YouTube videos must be on the home page");
+		UUID id = screen().info().id();
+		server.runOnServer(minecraft -> MinecraftIptv.screens().openYouTube(minecraft.overworld(), id, "https://www.youtube.com/playlist?list=PL01234567890123"));
+		await("videos of the playlist", 10, () -> screen().menu().tab() == Tab.YOUTUBE && hasRow("Video 3"));
+		clickRow("Video 3");
+		await("playlist", 40, () -> screen().menu() == null && screen().isShowingVideo());
+		command("iptv seek 85");
+		await("next video of the playlist", 40, () -> screen().info().title().equals("Video 4") && screen().isShowingVideo());
+	}
+
+	/** With the real site. @param queries what to play, separated by semicolons */
+	private void testRealYouTube(String[] queries) {
+		try (TestSingleplayerContext world = context.worldBuilder().create()) {
+			world.getConnection().waitForChunksRender();
+			buildWall(world.getServer());
+			command("iptv youtube");
+			await("menu without a playlist", 10, () -> screen() != null && screen().menu() != null && screen().menu().tab() == Tab.YOUTUBE);
+
+			if (!hasRow("Gaming")) {
+				screenshot("yt-setup");
+				clickButton(box -> box.action() == ScreenAction.MENU_ENTRY && box.value() == 0);
+				context.waitTicks(20);
+				screenshot("yt-installing");
+				await("installation", 120, () -> hasRow("Gaming"));
+			}
+
+			screenshot("yt-topics");
+			clickRow("Minecraft");
+			await("videos", 30, () -> screen().menu().entries().size() == 8);
+			context.waitTicks(60);
+			screenshot("yt-videos");
+
+			for (int i = 0; i < queries.length; i++) {
+				int session = screen().info().session();
+				long startedAt = System.nanoTime();
+				command("iptv youtube " + queries[i]);
+				await("video of " + queries[i], 60, () -> screen().info().session() != session && screen().isShowingVideo());
+				double delay = (System.nanoTime() - startedAt) / 1e9;
+				long samples = MinecraftIptvClient.screens().playedSamples();
+				long until = System.nanoTime() + 8_000_000_000L;
+				await("8 seconds of playback", 12, () -> System.nanoTime() > until);
+				MinecraftIptv.LOGGER.info("[test] {}: '{}' after {} s, {} samples in 8 s, position {}/{}, live {}, tracks {}", queries[i], screen().info().title(),
+						delay, MinecraftIptvClient.screens().playedSamples() - samples, screen().position(), screen().duration(), screen().info().live(), screen().tracks());
+
+				if (!screen().info().live()) {
+					int before = screen().info().session();
+					command("iptv seek 120");
+					await("jump", 40, () -> screen().info().session() != before && screen().isShowingVideo() && screen().position() >= 115);
+					int english = screen().tracks().subtitles().stream().map(MediaTracks.Track::language).toList().indexOf("en");
+
+					if (english >= 0) {
+						selectTrack(ScreenAction.SET_SUBTITLES, english);
+						await("real subtitles", 30, () -> !screen().subtitles().isEmpty());
+						MinecraftIptv.LOGGER.info("[test] subtitle at {}: {}", screen().position(), screen().subtitles().getFirst().cue().text());
+					}
+				}
+
+				openControls();
+				screenshot("yt-" + i);
+			}
+		}
 	}
 
 	private void testOptions() {

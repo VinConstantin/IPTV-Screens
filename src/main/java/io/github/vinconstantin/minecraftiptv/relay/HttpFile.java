@@ -11,6 +11,10 @@ final class HttpFile implements AutoCloseable {
 	private static final int MAX_ATTEMPTS = 4;
 
 	private final String url;
+	/** How much to ask for at once, or 0 for everything. */
+	private final int pieceSize;
+	/** Where the current response ends, or negative when it goes to the end of the file. */
+	private long pieceEnd = -1;
 	private Http.Response response;
 	private long position;
 	private long size = -1;
@@ -18,8 +22,9 @@ final class HttpFile implements AutoCloseable {
 	private volatile boolean closed;
 	private volatile Http.Response toDisconnect;
 
-	HttpFile(String url) throws IOException {
+	HttpFile(String url, int pieceSize) throws IOException {
 		this.url = url;
+		this.pieceSize = pieceSize;
 		connect();
 	}
 
@@ -30,12 +35,13 @@ final class HttpFile implements AutoCloseable {
 			throw new PlaylistException("Closed");
 		}
 
-		Http.Response opened = Http.get(url, position);
+		Http.Response opened = Http.get(url, position, pieceSize > 0 ? position + pieceSize - 1 : -1);
 		boolean partial = opened.connection().getHeaderField("Content-Range") != null;
 
 		if (partial) {
 			String range = opened.connection().getHeaderField("Content-Range");
 			seekable = true;
+			pieceEnd = pieceSize > 0 ? position + pieceSize : -1;
 
 			try {
 				size = Long.parseLong(range.substring(range.lastIndexOf('/') + 1).strip());
@@ -45,7 +51,7 @@ final class HttpFile implements AutoCloseable {
 		} else {
 			if (position > 0) {
 				opened.close();
-				throw new PlaylistException("The IPTV server does not allow jumping inside this video");
+				throw new PlaylistException("The server does not allow jumping inside this video");
 			}
 
 			size = opened.connection().getContentLengthLong();
@@ -67,6 +73,15 @@ final class HttpFile implements AutoCloseable {
 		}
 	}
 
+	/** Reading its end lets the next piece use the same connection. */
+	private void finishPiece() throws IOException {
+		if (response.body().read() >= 0) {
+			disconnect();
+		}
+
+		response = null;
+	}
+
 	/** Returns -1 at the end of the file. Reconnects by itself when the connection drops. */
 	int read(byte[] buffer, int length) throws IOException {
 		if (size >= 0 && position >= size) {
@@ -75,6 +90,10 @@ final class HttpFile implements AutoCloseable {
 
 		for (int attempt = 1;; attempt++) {
 			try {
+				if (response != null && pieceEnd >= 0 && position >= pieceEnd) {
+					finishPiece();
+				}
+
 				if (response == null) {
 					connect();
 				}
@@ -88,7 +107,7 @@ final class HttpFile implements AutoCloseable {
 					return -1;
 				}
 
-				throw new PlaylistException("The IPTV server interrupted the video");
+				throw new PlaylistException("The server interrupted the video");
 			} catch (IOException e) {
 				disconnect();
 
@@ -129,7 +148,7 @@ final class HttpFile implements AutoCloseable {
 		}
 
 		if (!seekable) {
-			throw new PlaylistException("The IPTV server does not allow jumping inside this video");
+			throw new PlaylistException("The server does not allow jumping inside this video");
 		}
 
 		disconnect();

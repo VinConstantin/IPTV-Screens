@@ -24,6 +24,7 @@ import org.joml.Vector3fc;
 
 import io.github.vinconstantin.minecraftiptv.client.gui.SearchScreen;
 import io.github.vinconstantin.minecraftiptv.media.Natives;
+import io.github.vinconstantin.minecraftiptv.menu.MenuView;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
 import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
 import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
@@ -159,7 +160,7 @@ public final class ClientScreens {
 			if (button.local() != null) {
 				button.local().accept(button.valueAt(x));
 			} else if (button.action() == ScreenAction.MENU_SEARCH) {
-				minecraft.gui.setScreen(new SearchScreen(text -> screen.send(ScreenAction.MENU_SEARCH, 0, text)));
+				minecraft.gui.setScreen(new SearchScreen(screen.menu() != null && screen.menu().tab() == MenuView.Tab.YOUTUBE, text -> screen.send(ScreenAction.MENU_SEARCH, 0, text)));
 			} else {
 				screen.send(button.action(), button.valueAt(x), "");
 			}

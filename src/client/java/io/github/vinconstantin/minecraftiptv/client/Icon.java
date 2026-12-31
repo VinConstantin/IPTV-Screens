@@ -23,7 +23,8 @@ enum Icon {
 	LANGUAGE,
 	CHECK,
 	SPEAKER,
-	MUTED;
+	MUTED,
+	YOUTUBE;
 
 	static final Identifier TEXTURE = MinecraftIptv.id("textures/gui/icons.png");
 

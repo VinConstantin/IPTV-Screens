@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -17,8 +18,6 @@ import org.bytedeco.ffmpeg.avcodec.AVPacket;
 import org.bytedeco.ffmpeg.avformat.AVFormatContext;
 import org.bytedeco.ffmpeg.avformat.AVIOContext;
 import org.bytedeco.ffmpeg.avformat.AVStream;
-import org.bytedeco.ffmpeg.avformat.Read_packet_Pointer_BytePointer_int;
-import org.bytedeco.ffmpeg.avformat.Seek_Pointer_long_int;
 import org.bytedeco.ffmpeg.avformat.Write_packet_Pointer_BytePointer_int;
 import org.bytedeco.ffmpeg.avutil.AVDictionaryEntry;
 import org.bytedeco.ffmpeg.avutil.AVRational;
@@ -40,26 +39,22 @@ final class FileSource implements StreamSource {
 	/** How much is sent in advance, to fill the buffer of the viewers. */
 	private static final double MAX_LEAD_SECONDS = 8;
 	private static final double MAX_LEAD_BYTES = 10 * 1024 * 1024;
-	private static final int IO_ERROR = -5;
-	/** AVFMT_FLAG_GENPTS, which the Java bindings do not define. */
-	private static final int FLAG_GENERATE_PTS = 0x0001;
-	private static final int READ_BUFFER = 128 * 1024;
 
 	private static final Set<Integer> VIDEO_CODECS = Set.of(AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_MPEG1VIDEO,
 			AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_MPEG4);
 	private static final Set<Integer> AUDIO_CODECS = Set.of(AV_CODEC_ID_AAC, AV_CODEC_ID_AC3, AV_CODEC_ID_EAC3, AV_CODEC_ID_MP2,
 			AV_CODEC_ID_MP3, AV_CODEC_ID_DTS, AV_CODEC_ID_OPUS, AV_CODEC_ID_TRUEHD);
 
-	private final String url;
+	private final MediaFiles.Locator locator;
 	private final FileSession session;
 	private volatile boolean closed;
-	private volatile HttpFile file;
+	/** Everything that is being read, to be able to interrupt it. */
+	private final List<HttpFile> files = new CopyOnWriteArrayList<>();
 	private final byte[] block = new byte[BLOCK];
 	private int filled;
-	private IOException readError;
 
-	FileSource(String url, FileSession session) {
-		this.url = url;
+	FileSource(MediaFiles.Locator locator, FileSession session) {
+		this.locator = locator;
 		this.session = session;
 	}
 
@@ -69,76 +64,36 @@ final class FileSource implements StreamSource {
 			throw new PlaylistException("FFmpeg does not work on this server, so movies cannot be played");
 		}
 
-		try (HttpFile opened = new HttpFile(url)) {
-			file = opened;
-
-			if (!closed) {
-				remux(opened, output);
-			}
+		try {
+			remux(locator.locate(), output);
 		} catch (IOException e) {
 			if (!closed) {
 				throw Http.sanitize(e);
 			}
+		} finally {
+			files.forEach(HttpFile::close);
 		}
 	}
 
 	@Override
 	public void close() {
 		closed = true;
-		HttpFile current = file;
-
-		if (current != null) {
-			current.close();
-		}
+		files.forEach(HttpFile::close);
 	}
 
-	private void remux(HttpFile input, Consumer<byte[]> output) throws IOException, InterruptedException {
-		byte[] transfer = new byte[READ_BUFFER];
-		// The callbacks are local variables so they stay reachable for as long as native code uses them.
-		Read_packet_Pointer_BytePointer_int reader = new Read_packet_Pointer_BytePointer_int() {
-			@Override
-			public int call(Pointer opaque, BytePointer target, int size) {
-				try {
-					int count = closed ? -1 : input.read(transfer, Math.min(size, transfer.length));
+	private MediaInput open(String url, int pieceSize) throws IOException {
+		HttpFile file = new HttpFile(url, pieceSize);
+		files.add(file);
 
-					if (count <= 0) {
-						return AVERROR_EOF;
-					}
+		if (closed) {
+			throw new PlaylistException("Closed");
+		}
 
-					target.put(transfer, 0, count);
-					return count;
-				} catch (IOException e) {
-					readError = e;
-					return IO_ERROR;
-				}
-			}
-		};
-		Seek_Pointer_long_int seeker = new Seek_Pointer_long_int() {
-			@Override
-			public long call(Pointer opaque, long offset, int whence) {
-				if ((whence & AVSEEK_SIZE) != 0) {
-					return input.size();
-				}
+		return new MediaInput(file);
+	}
 
-				try {
-					long target = switch (whence & 3) {
-						case 0 -> offset;
-						case 1 -> input.position() + offset;
-						default -> input.size() + offset;
-					};
-
-					if (target < 0) {
-						return IO_ERROR;
-					}
-
-					input.seek(target);
-					return target;
-				} catch (IOException e) {
-					readError = e;
-					return IO_ERROR;
-				}
-			}
-		};
+	private void remux(MediaFiles files, Consumer<byte[]> output) throws IOException, InterruptedException {
+		// The callback is a local variable so it stays reachable for as long as native code uses it.
 		Write_packet_Pointer_BytePointer_int writer = new Write_packet_Pointer_BytePointer_int() {
 			@Override
 			public int call(Pointer opaque, BytePointer source, int size) {
@@ -163,38 +118,29 @@ final class FileSource implements StreamSource {
 				return size;
 			}
 		};
-		AVIOContext inputIo = avio_alloc_context(new BytePointer(av_malloc(READ_BUFFER)), READ_BUFFER, 0, null, reader, null,
-				input.isSeekable() ? seeker : null);
 		AVIOContext outputIo = avio_alloc_context(new BytePointer(av_malloc(BLOCK)), BLOCK, 1, null, null, writer, null);
-		AVFormatContext source = avformat_alloc_context();
 		AVFormatContext target = new AVFormatContext(null);
-		AVPacket packet = av_packet_alloc();
-		boolean opened = false;
+		List<MediaInput> inputs = new ArrayList<>();
 		SubtitleReader subtitleReader = null;
 
 		try {
-			source.pb(inputIo);
-			// Some AVI files have no presentation times.
-			source.flags(source.flags() | FLAG_GENERATE_PTS);
-
-			// On failure this frees the context.
-			opened = avformat_open_input(source, (String) null, null, null) >= 0;
-
-			if (!opened || avformat_find_stream_info(source, (PointerPointer<?>) null) < 0) {
-				throw failure("This video file cannot be read");
-			}
-
+			MediaInput main = open(files.video(), files.pieceSize());
+			inputs.add(main);
+			AVFormatContext source = main.context();
+			boolean separateAudio = !files.audios().isEmpty();
+			boolean separateSubtitles = !files.subtitles().isEmpty();
 			int video = findStream(source, AVMEDIA_TYPE_VIDEO, VIDEO_CODECS);
 			List<Integer> audios = findStreams(source, AVMEDIA_TYPE_AUDIO, stream -> AUDIO_CODECS.contains(stream.codecpar().codec_id()));
 			List<Integer> subtitles = findStreams(source, AVMEDIA_TYPE_SUBTITLE, SubtitleReader::supports);
-			List<Track> audioTracks = audios.stream().map(index -> track(source.streams(index))).toList();
-			List<Track> subtitleTracks = subtitles.stream().map(index -> track(source.streams(index))).toList();
+			List<Track> audioTracks = separateAudio ? tracks(files.audios()) : audios.stream().map(index -> track(source.streams(index))).toList();
+			List<Track> subtitleTracks = separateSubtitles ? tracks(files.subtitles())
+					: subtitles.stream().map(index -> track(source.streams(index))).toList();
 			int chosenAudio = session.audio().map(choice -> choice.find(audioTracks)).orElse(-1);
 			int chosenSubtitle = session.subtitles().map(choice -> choice.find(subtitleTracks)).orElse(-1);
-			chosenAudio = chosenAudio >= 0 ? chosenAudio : audios.indexOf(findStream(source, AVMEDIA_TYPE_AUDIO, AUDIO_CODECS));
-			int audio = chosenAudio < 0 ? -1 : audios.get(chosenAudio);
-			int subtitle = chosenSubtitle < 0 ? -1 : subtitles.get(chosenSubtitle);
-			session.setTracks(new MediaTracks(audioTracks, subtitleTracks, chosenAudio, chosenSubtitle));
+
+			if (chosenAudio < 0) {
+				chosenAudio = separateAudio ? 0 : audios.indexOf(findStream(source, AVMEDIA_TYPE_AUDIO, AUDIO_CODECS));
+			}
 
 			if (video < 0) {
 				int any = av_find_best_stream(source, AVMEDIA_TYPE_VIDEO, -1, -1, (PointerPointer<?>) null, 0);
@@ -202,16 +148,40 @@ final class FileSource implements StreamSource {
 						: "Unsupported video format (" + avcodec_get_name(source.streams(any).codecpar().codec_id()).getString() + ")");
 			}
 
+			MediaInput audioInput = main;
+			int audio = chosenAudio < 0 ? -1 : separateAudio ? 0 : audios.get(chosenAudio);
+
+			if (separateAudio) {
+				audioInput = open(files.audios().get(chosenAudio).url(), files.pieceSize());
+				inputs.add(audioInput);
+				audio = findStream(audioInput.context(), AVMEDIA_TYPE_AUDIO, AUDIO_CODECS);
+			}
+
+			MediaInput subtitleInput = main;
+			int subtitle = chosenSubtitle < 0 ? -1 : separateSubtitles ? 0 : subtitles.get(chosenSubtitle);
+
+			if (separateSubtitles && subtitle >= 0) {
+				try {
+					subtitleInput = open(files.subtitles().get(chosenSubtitle).url(), 0);
+					inputs.add(subtitleInput);
+				} catch (IOException e) {
+					// The video is still worth watching without them.
+					subtitle = -1;
+					chosenSubtitle = -1;
+				}
+			}
+
+			session.setTracks(new MediaTracks(audioTracks, subtitleTracks, chosenAudio, chosenSubtitle));
 			check(avformat_alloc_output_context2(target, null, "mpegts", (String) null));
 			target.pb(outputIo);
-			addStream(target, source.streams(video));
+			addStream(target, main.stream(video));
 
 			if (audio >= 0) {
-				addStream(target, source.streams(audio));
+				addStream(target, audioInput.stream(audio));
 			}
 
 			if (subtitle >= 0) {
-				subtitleReader = SubtitleReader.open(source.streams(subtitle));
+				subtitleReader = SubtitleReader.open(subtitleInput.stream(subtitle));
 				AVStream data = avformat_new_stream(target, null);
 				// Metadata is the only kind of stream that MPEG-TS carries without looking into it.
 				data.codecpar().codec_type(AVMEDIA_TYPE_DATA);
@@ -220,24 +190,48 @@ final class FileSource implements StreamSource {
 				target.max_interleave_delta(500_000);
 			}
 
-			for (int i = 0; i < source.nb_streams(); i++) {
-				if (i != video && i != audio && i != subtitle) {
-					source.streams(i).discard(AVDISCARD_ALL);
+			List<Selected> selected = new ArrayList<>();
+			selected.add(new Selected(main, video, 0));
+
+			if (audio >= 0) {
+				selected.add(new Selected(audioInput, audio, 1));
+			}
+
+			if (subtitle >= 0) {
+				selected.add(new Selected(subtitleInput, subtitle, target.nb_streams() - 1));
+			}
+
+			for (MediaInput input : inputs) {
+				for (int i = 0; i < input.context().nb_streams(); i++) {
+					int index = i;
+
+					if (selected.stream().noneMatch(one -> one.input == input && one.stream == index)) {
+						input.stream(i).discard(AVDISCARD_ALL);
+					}
 				}
 			}
 
 			check(avformat_write_header(target, (PointerPointer<?>) null));
-			long startTime = source.start_time() == AV_NOPTS_VALUE ? 0 : source.start_time();
+			double startTime = source.start_time() == AV_NOPTS_VALUE ? 0 : source.start_time() / (double) AV_TIME_BASE;
 			double duration = source.duration() == AV_NOPTS_VALUE ? 0 : Math.max(0, source.duration() / (double) AV_TIME_BASE);
 			session.setDuration(duration);
 
-			if (session.position() > 1 && input.isSeekable()
-					&& av_seek_frame(source, -1, startTime + (long) (session.position() * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD) < 0) {
-				throw failure("Could not jump to this position");
+			if (session.position() > 1 && main.isSeekable()) {
+				if (!main.seekPicture(startTime + session.position())) {
+					throw main.failure("Could not jump to this position");
+				}
+
+				if (inputs.size() > 1 && main.load() && !Double.isNaN(main.time())) {
+					// The others follow the picture, which can only start at certain places.
+					for (MediaInput other : inputs.subList(1, inputs.size())) {
+						other.seek(main.time());
+					}
+				}
 			}
 
 			double bitRate = Math.max(source.bit_rate(), 500_000);
-			copy(source, target, packet, video, audio, subtitle, subtitleReader, startTime / (double) AV_TIME_BASE, Math.clamp(MAX_LEAD_BYTES * 8 / bitRate, 2, MAX_LEAD_SECONDS));
+			copy(inputs, selected, target, subtitle < 0 ? null : selected.getLast(), subtitleReader, startTime,
+					Math.clamp(MAX_LEAD_BYTES * 8 / bitRate, 2, MAX_LEAD_SECONDS));
 			av_write_trailer(target);
 			avio_flush(outputIo);
 
@@ -245,69 +239,85 @@ final class FileSource implements StreamSource {
 				output.accept(Arrays.copyOf(block, filled - filled % PACKET));
 			}
 		} finally {
-			av_packet_free(packet);
-
 			if (subtitleReader != null) {
 				subtitleReader.close();
 			}
 
-			if (opened) {
-				avformat_close_input(source);
-			}
+			inputs.forEach(MediaInput::close);
 
 			if (!target.isNull()) {
 				avformat_free_context(target);
 			}
 
-			free(inputIo);
-			free(outputIo);
-			reader.close();
-			seeker.close();
+			// FFmpeg may have replaced the buffer it was given.
+			av_free(outputIo.buffer());
+			avio_context_free(outputIo);
 			writer.close();
 		}
 	}
 
-	private void copy(AVFormatContext source, AVFormatContext target, AVPacket packet, int video, int audio, int subtitle,
-			SubtitleReader subtitleReader, double startTime, double lead) throws IOException, InterruptedException {
-		AVRational videoIn = source.streams(video).time_base();
-		AVRational videoOut = target.streams(0).time_base();
-		AVRational audioIn = audio < 0 ? null : source.streams(audio).time_base();
-		AVRational audioOut = audio < 0 ? null : target.streams(1).time_base();
+	/** A stream that is sent to the viewers. @param output its number there */
+	private record Selected(MediaInput input, int stream, int output) {
+	}
+
+	/** The input whose next packet comes first, or null when the picture and the sound are over. */
+	private static MediaInput next(List<MediaInput> inputs, Selected subtitle) throws IOException {
+		MediaInput first = null;
+		boolean onlySubtitles = true;
+
+		for (MediaInput input : inputs) {
+			if (!input.load()) {
+				continue;
+			}
+
+			boolean text = subtitle != null && subtitle.input == input && input != inputs.getFirst();
+			onlySubtitles &= text;
+
+			if (first == null || Double.isNaN(input.time()) || input.time() < first.time()) {
+				first = input;
+			}
+		}
+
+		return onlySubtitles ? null : first;
+	}
+
+	/** @param subtitle one of the selected streams, or null */
+	private void copy(List<MediaInput> inputs, List<Selected> selected, AVFormatContext target, Selected subtitle, SubtitleReader subtitleReader,
+			double startTime, double lead) throws IOException, InterruptedException {
 		double firstTime = Double.NaN;
 		double lastTime = 0;
 		long startedAt = 0;
-		int result;
+		MediaInput input;
 
-		while ((result = av_read_frame(source, packet)) >= 0 && !closed) {
-			if (packet.stream_index() == subtitle) {
+		while (!closed && (input = next(inputs, subtitle)) != null) {
+			AVPacket packet = input.packet();
+			Selected stream = null;
+
+			for (Selected candidate : selected) {
+				if (candidate.input == input && candidate.stream == packet.stream_index()) {
+					stream = candidate;
+				}
+			}
+
+			if (stream != null && stream == subtitle) {
 				if (subtitleReader != null && !Double.isNaN(firstTime)) {
-					writeSubtitle(source.streams(subtitle), target, packet, subtitleReader, startTime, firstTime);
+					writeSubtitle(input.stream(stream.stream), target, packet, subtitleReader, startTime, firstTime);
 				}
 
-				av_packet_unref(packet);
+				input.release();
 				continue;
 			}
 
-			boolean isVideo = packet.stream_index() == video;
-
-			if (!isVideo && packet.stream_index() != audio) {
-				av_packet_unref(packet);
+			if (stream == null || Double.isNaN(input.time())) {
+				input.release();
 				continue;
 			}
-
-			AVRational in = isVideo ? videoIn : audioIn;
-			AVRational out = isVideo ? videoOut : audioOut;
 
 			if (packet.dts() == AV_NOPTS_VALUE) {
 				packet.dts(packet.pts());
 			}
 
-			if (packet.dts() == AV_NOPTS_VALUE) {
-				av_packet_unref(packet);
-				continue;
-			}
-
-			double time = packet.dts() * av_q2d(in) - startTime;
+			double time = input.time() - startTime;
 
 			if (Double.isNaN(firstTime)) {
 				firstTime = time;
@@ -318,6 +328,7 @@ final class FileSource implements StreamSource {
 			await(firstTime, startedAt, time - lead);
 
 			// Start one second after zero: with B-frames the first decoding times are below the first picture.
+			AVRational in = input.stream(stream.stream).time_base();
 			long offset = Math.round((1 - firstTime - startTime) / av_q2d(in));
 			packet.dts(packet.dts() + offset);
 
@@ -325,19 +336,16 @@ final class FileSource implements StreamSource {
 				packet.pts(packet.pts() + offset);
 			}
 
-			av_packet_rescale_ts(packet, in, out);
-			packet.stream_index(isVideo ? 0 : 1);
+			av_packet_rescale_ts(packet, in, target.streams(stream.output).time_base());
+			packet.stream_index(stream.output);
 			packet.pos(-1);
 			// Takes ownership of the content. A single bad packet is not a reason to stop.
 			av_interleaved_write_frame(target, packet);
+			input.release();
 		}
 
 		if (closed) {
 			return;
-		} else if (readError != null) {
-			throw readError;
-		} else if (result != AVERROR_EOF) {
-			throw new PlaylistException("This video file is damaged");
 		}
 
 		// Everything was sent in advance: the end is when the viewers reach it.
@@ -347,6 +355,10 @@ final class FileSource implements StreamSource {
 		if (!Double.isNaN(firstTime)) {
 			await(firstTime, startedAt, lastTime);
 		}
+	}
+
+	private static List<Track> tracks(List<MediaFiles.Part> parts) {
+		return parts.stream().map(MediaFiles.Part::track).toList();
 	}
 
 	private static void writeSubtitle(AVStream source, AVFormatContext target, AVPacket packet, SubtitleReader reader, double startTime,
@@ -442,19 +454,9 @@ final class FileSource implements StreamSource {
 		stream.time_base(source.time_base());
 	}
 
-	private IOException failure(String message) {
-		return readError != null ? readError : new PlaylistException(message);
-	}
-
 	private static void check(int result) throws PlaylistException {
 		if (result < 0) {
 			throw new PlaylistException("This video cannot be converted (" + result + ")");
 		}
-	}
-
-	private static void free(AVIOContext io) {
-		// FFmpeg may have replaced the buffer it was given.
-		av_free(io.buffer());
-		avio_context_free(io);
 	}
 }

@@ -22,6 +22,10 @@ public final class ServerConfig {
 	public int maxScreenSize = 64;
 	/** Players further than this never receive the video. */
 	public int maxViewDistance = 128;
+	/** Whether screens can play YouTube, once an operator agreed to download yt-dlp and Deno from the menu. */
+	public boolean youtube = true;
+	/** Best YouTube picture, in lines. More needs more upload bandwidth for every viewer. */
+	public int youtubeMaxQuality = 1080;
 
 	public static ServerConfig load() {
 		Path file = FabricLoader.getInstance().getConfigDir().resolve("minecraftiptv-server.json");
@@ -45,6 +49,7 @@ public final class ServerConfig {
 		config.channelPermissionLevel = Math.clamp(config.channelPermissionLevel, 0, 4);
 		config.maxScreenSize = Math.clamp(config.maxScreenSize, 1, 256);
 		config.maxViewDistance = Math.clamp(config.maxViewDistance, 8, 512);
+		config.youtubeMaxQuality = Math.clamp(config.youtubeMaxQuality, 144, 1080);
 
 		try {
 			Files.createDirectories(file.getParent());

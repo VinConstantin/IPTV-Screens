@@ -40,6 +40,7 @@ import net.minecraft.world.phys.Vec3;
 
 import io.github.vinconstantin.minecraftiptv.menu.TvMenu;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
+import io.github.vinconstantin.minecraftiptv.menu.PlayQueue;
 import io.github.vinconstantin.minecraftiptv.playlist.Catalog;
 import io.github.vinconstantin.minecraftiptv.playlist.CatalogLoader;
 import io.github.vinconstantin.minecraftiptv.playlist.MediaItem;
@@ -52,6 +53,7 @@ import io.github.vinconstantin.minecraftiptv.screen.ScreenDetector;
 import io.github.vinconstantin.minecraftiptv.screen.ScreenManager;
 import io.github.vinconstantin.minecraftiptv.screen.ScreenStorage;
 import io.github.vinconstantin.minecraftiptv.screen.TvScreen;
+import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 
 /** The {@code /iptv} command. Every subcommand acts on the screen the player is looking at. */
 public final class IptvCommand {
@@ -86,6 +88,8 @@ public final class IptvCommand {
 		root.then(playCommand("channel", MediaKind.LIVE));
 		root.then(playCommand("movie", MediaKind.MOVIE));
 		root.then(playCommand("series", MediaKind.SERIES));
+		root.then(Commands.literal("youtube").requires(CAN_USE).executes(context -> youtube(context, ""))
+				.then(Commands.argument("text", StringArgument.greedyString()).executes(context -> youtube(context, StringArgument.getString(context, "text")))));
 		root.then(Commands.literal("search").requires(CAN_USE)
 				.then(Commands.argument("text", StringArgument.greedyString()).executes(IptvCommand::search)));
 		root.then(Commands.literal("next").requires(CAN_USE).executes(context -> step(context, 1)));
@@ -229,10 +233,7 @@ public final class IptvCommand {
 		ServerLevel level = player.level();
 
 		if (result.problem() != null) {
-			source.sendFailure(switch (result.problem()) {
-				case TOO_LARGE -> message("too_large", MinecraftIptv.screens().config().maxScreenSize);
-				case NOT_RECTANGULAR -> message("not_rectangular", result.blocks(), result.width(), result.height());
-			});
+			source.sendFailure(problem(result));
 			return 0;
 		}
 
@@ -299,6 +300,65 @@ public final class IptvCommand {
 		TvScreen screen = screen(context);
 		playTitle(context.getSource(), level(context), screen.id(), screen.source(), kind, StringArgument.getString(context, "title"));
 		return 1;
+	}
+
+	/** Opens YouTube on the screen, or plays the best match. Black concrete without a playlist becomes a screen for YouTube only. */
+	private static int youtube(CommandContext<CommandSourceStack> context, String query) throws CommandSyntaxException {
+		CommandSourceStack source = context.getSource();
+		ServerPlayer player = source.getPlayerOrException();
+		ScreenManager manager = MinecraftIptv.screens();
+		YouTube youtube = manager.youtube();
+
+		if (youtube == null) {
+			source.sendFailure(message("youtube_disabled"));
+			return 0;
+		}
+
+		Optional<TvScreen> existing = findScreen(player);
+		UUID id = existing.map(TvScreen::id).orElseGet(UUID::randomUUID);
+
+		if (existing.isEmpty()) {
+			if (!ScreenAccess.canSetup(player.getPermissionContext())) {
+				throw NOT_CONFIGURED.create();
+			}
+
+			ScreenDetector.Result result = detect(player);
+
+			if (result.problem() != null) {
+				source.sendFailure(problem(result));
+				return 0;
+			}
+
+			ScreenArea area = result.area();
+			manager.put(player.level(), TvScreen.create(id, area, PlaylistSource.YOUTUBE, 0));
+			source.sendSuccess(() -> message("created", area.width(), area.height()), false);
+		}
+
+		if (query.isBlank() || !youtube.isReady()) {
+			manager.openYouTube(player.level(), id, "");
+			return 1;
+		}
+
+		ServerLevel level = player.level();
+		source.sendSuccess(() -> message("youtube_searching"), false);
+		youtube.search(query).thenApply(results -> PlayQueue.of(results, YouTube.isPlaylist(query))).whenCompleteAsync((found, error) -> {
+			if (error != null) {
+				source.sendFailure(Component.literal(CatalogLoader.describe(error)));
+			} else if (found.items().isEmpty()) {
+				source.sendFailure(message("no_match", query));
+			} else {
+				manager.play(level, id, found);
+				source.sendSuccess(() -> message("playing", found.items().getFirst().name()), false);
+			}
+		}, source.getServer());
+		return 1;
+	}
+
+	private static Component problem(ScreenDetector.Result result) {
+		return switch (result.problem()) {
+			case TOO_LARGE -> message("too_large", MinecraftIptv.screens().config().maxScreenSize);
+			case NOT_RECTANGULAR -> message("not_rectangular", result.blocks(), result.width(), result.height());
+		};
 	}
 
 	private static int remove(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
@@ -422,6 +482,7 @@ public final class IptvCommand {
 			case LIVE -> "channel";
 			case MOVIE -> "movie";
 			case SERIES, EPISODE -> "series";
+			case YOUTUBE, YOUTUBE_LIVE -> "youtube";
 		};
 		String command = "/iptv " + subcommand + " #" + item.id();
 		MutableComponent line = Component.literal("> " + item.name()).withStyle(style -> style

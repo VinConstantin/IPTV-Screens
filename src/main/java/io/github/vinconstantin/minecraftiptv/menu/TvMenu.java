@@ -2,6 +2,7 @@ package io.github.vinconstantin.minecraftiptv.menu;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -16,6 +17,8 @@ import java.util.function.ToIntFunction;
 
 import com.google.common.collect.Lists;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.contents.TranslatableContents;
 
 import io.github.vinconstantin.minecraftiptv.menu.MenuView.Style;
 import io.github.vinconstantin.minecraftiptv.menu.MenuView.Tab;
@@ -23,13 +26,16 @@ import io.github.vinconstantin.minecraftiptv.playlist.Catalog;
 import io.github.vinconstantin.minecraftiptv.playlist.CatalogLoader;
 import io.github.vinconstantin.minecraftiptv.playlist.MediaItem;
 import io.github.vinconstantin.minecraftiptv.playlist.MediaKind;
+import io.github.vinconstantin.minecraftiptv.playlist.PlaylistSource;
 import io.github.vinconstantin.minecraftiptv.playlist.Season;
 import io.github.vinconstantin.minecraftiptv.screen.TvScreen;
+import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 
 /** The menu of one screen, shared by everybody in front of it. Lives on the server thread. */
 public final class TvMenu {
 	private static final Component EMPTY = Component.empty();
 	private static final List<MediaKind> SECTIONS = List.of(MediaKind.LIVE, MediaKind.MOVIE, MediaKind.SERIES);
+	private static final List<MediaKind> YOUTUBE = List.of(MediaKind.YOUTUBE);
 
 	/** What the menu needs from the screen it belongs to. */
 	public interface Host {
@@ -38,15 +44,32 @@ public final class TvMenu {
 
 		CompletableFuture<Catalog> catalog();
 
-		/** @param position where to start a movie or an episode, in seconds */
-		void play(MediaItem media, double position);
+		/** Null when the server does not allow it. */
+		YouTube youtube();
+
+		/**
+		 * @param position where to start anything but a channel, in seconds
+		 * @param queue for a YouTube video, the others of its list
+		 */
+		void play(MediaItem media, double position, PlayQueue queue);
 
 		/** Called after every change, to show it to the players. */
 		void changed();
 	}
 
-	/** @param item what a click plays or opens, or null for a category */
-	private record Row(Component label, Component detail, MediaItem item, Runnable action) {
+	/**
+	 * @param image address of a picture, or empty
+	 * @param item what a click plays or opens, or null for a category
+	 * @param restricted whether only the players who can set up screens can click on it
+	 */
+	private record Row(Component label, Component detail, String image, MediaItem item, boolean restricted, Runnable action) {
+		private Row(Component label, Component detail, MediaItem item, boolean restricted, Runnable action) {
+			this(label, detail, item == null ? "" : item.image(), item, restricted, action);
+		}
+
+		private Row(Component label, Component detail, MediaItem item, Runnable action) {
+			this(label, detail, item, false, action);
+		}
 	}
 
 	private static final class Page {
@@ -54,6 +77,7 @@ public final class TvMenu {
 		private final Component title;
 		/** What the search button looks into from this page. */
 		private final List<MediaKind> searchScope;
+		private boolean isSearch;
 		private Style style;
 		private List<Row> rows = List.of();
 		private Component message = EMPTY;
@@ -101,6 +125,7 @@ public final class TvMenu {
 			case LIVE -> "live";
 			case MOVIE -> "movies";
 			case SERIES, EPISODE -> "series";
+			case YOUTUBE, YOUTUBE_LIVE -> "youtube";
 		};
 	}
 
@@ -109,17 +134,19 @@ public final class TvMenu {
 			case LIVE -> Tab.LIVE;
 			case MOVIE -> Tab.MOVIES;
 			case SERIES, EPISODE -> Tab.SERIES;
+			case YOUTUBE, YOUTUBE_LIVE -> Tab.YOUTUBE;
 		};
 	}
 
 	private Page home() {
-		Page page = new Page(Tab.HOME, Style.HOME, text("home"), SECTIONS);
 		TvScreen screen = host.screen();
+		boolean onlyYouTube = screen != null && screen.source().equals(PlaylistSource.YOUTUBE);
+		Page page = new Page(Tab.HOME, Style.HOME, text("home"), onlyYouTube ? YOUTUBE : SECTIONS);
 
 		if (screen != null) {
 			page.rows = screen.recent().stream().limit(Style.HOME.size()).map(recent -> new Row(Component.literal(recent.media().name()),
 					recent.position() >= 1 ? Component.literal(time((int) recent.position())) : EMPTY, recent.media(),
-					() -> host.play(recent.media(), recent.position()))).toList();
+					() -> host.play(recent.media(), recent.position(), PlayQueue.EMPTY))).toList();
 		}
 
 		return page;
@@ -143,7 +170,7 @@ public final class TvMenu {
 			MediaItem item = row.item;
 			boolean current = item != null && playing != null && (item.sameAs(playing)
 					|| item.kind() == MediaKind.SERIES && playing.kind() == MediaKind.EPISODE && item.id().equals(playing.parent()));
-			entries.add(new MenuView.Entry(row.label, row.detail, item == null ? 0 : imageNumbers.applyAsInt(item.image()), current));
+			entries.add(new MenuView.Entry(row.label, row.detail, imageNumbers.applyAsInt(row.image), current));
 		}
 
 		return new MenuView(revision, page.tab, page.style, page.title, page.message, entries, first, page.rows.size(), pages.size() > 1, closable);
@@ -154,14 +181,26 @@ public final class TvMenu {
 		host.changed();
 	}
 
-	/** @param entry position among the entries of the view */
-	public void click(int clickedRevision, int entry) {
+	/**
+	 * @param entry position among the entries of the view
+	 * @param canSetup whether the player can set up screens
+	 * @return false when the player is not allowed to do this
+	 */
+	public boolean click(int clickedRevision, int entry, boolean canSetup) {
 		Page page = pages.element();
 		int index = page.line * page.style.columns + entry;
 
 		if (clickedRevision == revision && entry >= 0 && entry < page.style.size() && index < page.rows.size()) {
-			page.rows.get(index).action.run();
+			Row row = page.rows.get(index);
+
+			if (row.restricted && !canSetup) {
+				return false;
+			}
+
+			row.action.run();
 		}
+
+		return true;
 	}
 
 	public void back() {
@@ -189,6 +228,7 @@ public final class TvMenu {
 			case LIVE -> openSection(MediaKind.LIVE);
 			case MOVIES -> openSection(MediaKind.MOVIE);
 			case SERIES -> openSection(MediaKind.SERIES);
+			case YOUTUBE -> openYouTube();
 			case HOME, SEARCH -> changed();
 		}
 	}
@@ -198,17 +238,31 @@ public final class TvMenu {
 			return;
 		}
 
-		if (pages.element().tab == Tab.SEARCH) {
+		if (pages.element().isSearch) {
 			// Back goes to where the first search was made, not through all of them.
 			pages.pop();
 		}
 
 		List<MediaKind> scope = pages.element().searchScope;
-		open(Tab.SEARCH, text("search_results", query.strip()), scope, host.catalog().thenCompose(loaded -> loaded.search(scope, query)),
+		Component title = text("search_results", query.strip());
+
+		if (scope.equals(YOUTUBE)) {
+			if (host.youtube() == null || !host.youtube().isReady()) {
+				openTab(Tab.YOUTUBE);
+				return;
+			}
+
+			openVideos(title, host.youtube().search(query), YouTube.isPlaylist(query));
+			pages.element().isSearch = true;
+			return;
+		}
+
+		open(Tab.SEARCH, title, scope, host.catalog().thenCompose(loaded -> loaded.search(scope, query)),
 				items -> new Content(scope.size() == 1 ? style(scope.getFirst()) : Style.TILES, itemRows(items, item -> {
 					Component kind = text(kindKey(item.kind()));
 					return item.category().isEmpty() ? kind : Component.empty().append(kind).append(" - " + item.category());
 				})));
+		pages.element().isSearch = true;
 	}
 
 	private static Style style(MediaKind kind) {
@@ -216,6 +270,7 @@ public final class TvMenu {
 			case LIVE -> Style.TILES;
 			case MOVIE, SERIES -> Style.POSTERS;
 			case EPISODE -> Style.ROWS;
+			case YOUTUBE, YOUTUBE_LIVE -> Style.VIDEOS;
 		};
 	}
 
@@ -285,7 +340,7 @@ public final class TvMenu {
 
 	private void select(MediaItem item) {
 		if (item.kind() != MediaKind.SERIES) {
-			host.play(item, 0);
+			host.play(item, 0, PlayQueue.EMPTY);
 			return;
 		}
 
@@ -304,5 +359,105 @@ public final class TvMenu {
 		Component label = text("season", season.number());
 		return new Row(label, text("episodes", season.episodes().size()), null,
 				() -> openItems(Tab.SERIES, Style.ROWS, path(show, label), scope, season.episodes()));
+	}
+
+	// ---- YouTube ----
+
+	private void openYouTube() {
+		YouTube youtube = host.youtube();
+		Page page = new Page(Tab.YOUTUBE, Style.LIST, text("youtube"), YOUTUBE);
+		pages.push(page);
+
+		if (youtube == null) {
+			page.message = text("youtube.disabled");
+		} else if (!youtube.isReady()) {
+			page.style = Style.ROWS;
+			page.rows = List.of(new Row(text("youtube.setup"), EMPTY, null, true, this::installYouTube),
+					new Row(text("youtube.setup.detail"), EMPTY, null, true, this::installYouTube));
+		} else {
+			page.rows = Arrays.stream(YouTube.Topic.values()).map(topic -> {
+				Component name = text("youtube.topic." + topic.name().toLowerCase(Locale.ROOT));
+				return new Row(name, EMPTY, null, false, () -> openVideos(path(text("youtube"), name), youtube.topic(topic), false));
+			}).toList();
+		}
+
+		changed();
+	}
+
+	private void installYouTube() {
+		Page page = new Page(Tab.YOUTUBE, Style.ROWS, text("youtube"), YOUTUBE);
+		page.message = text("youtube.installing.loading", 0);
+		pages.pop();
+		pages.push(page);
+		changed();
+		host.youtube().install().whenCompleteAsync((done, error) -> {
+			boolean visible = pages.peek() == page;
+
+			if (error != null) {
+				page.message = Component.literal(CatalogLoader.describe(error));
+
+				if (visible) {
+					changed();
+				}
+			} else if (visible) {
+				pages.pop();
+				openYouTube();
+			}
+		}, serverThread);
+	}
+
+	/** Call it regularly while the menu is open, to show the progress of a download. */
+	public void tick() {
+		Page page = pages.element();
+
+		if (page.message.getContents() instanceof TranslatableContents contents && contents.getKey().endsWith("youtube.installing.loading")) {
+			Component message = text("youtube.installing.loading", host.youtube().installed());
+
+			if (!message.equals(page.message)) {
+				page.message = message;
+				changed();
+			}
+		}
+	}
+
+	/** @param continues whether each video starts after the previous one */
+	private void openVideos(Component title, CompletableFuture<List<YouTube.Result>> future, boolean continues) {
+		open(Tab.YOUTUBE, title, YOUTUBE, future, results -> {
+			PlayQueue queue = PlayQueue.of(results, continues);
+			return new Content(Style.VIDEOS, results.stream().map(result -> youtubeRow(result, queue)).toList());
+		});
+	}
+
+	private Row youtubeRow(YouTube.Result result, PlayQueue queue) {
+		Component name = Component.literal(result.name());
+		MediaItem video = result.video();
+
+		if (video == null) {
+			return new Row(name, text(result.isChannel() ? "youtube.channel" : "youtube.playlist"), result.image(), null, false,
+					() -> openVideos(name, host.youtube().browse(result.listing()), result.isPlaylist()));
+		}
+
+		MutableComponent detail = Component.empty();
+
+		if (video.isLive()) {
+			detail.append(text("live_badge"));
+		} else if (result.seconds() > 0) {
+			detail.append(time(result.seconds()));
+		}
+
+		if (!video.category().isEmpty()) {
+			detail.append((detail.getSiblings().isEmpty() ? "" : " - ") + video.category());
+		}
+
+		return new Row(name, detail, video, false, () -> host.play(video, 0, queue));
+	}
+
+	/** Shows the topics, or what a text finds. */
+	public void openYouTube(String query) {
+		openTab(Tab.YOUTUBE);
+
+		if (!query.isBlank()) {
+			search(query);
+		}
 	}
 }

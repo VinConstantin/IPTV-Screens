@@ -20,6 +20,10 @@ public final class CatalogLoader {
 	private final Map<PlaylistSource, Entry> cache = new ConcurrentHashMap<>();
 
 	public CompletableFuture<Catalog> load(PlaylistSource source) {
+		if (source.equals(PlaylistSource.YOUTUBE)) {
+			return CompletableFuture.failedFuture(new PlaylistException("This screen has no playlist, only YouTube. Add one with /iptv <server> <username> <password>"));
+		}
+
 		return cache.compute(source, (key, old) -> {
 			if (old != null && !old.future.isCompletedExceptionally() && System.nanoTime() - old.createdAt < MAX_AGE_NANOS) {
 				return old;

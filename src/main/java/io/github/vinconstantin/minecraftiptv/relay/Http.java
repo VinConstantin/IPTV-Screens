@@ -55,7 +55,7 @@ public final class Http {
 					remaining -= bytes;
 
 					if (remaining < 0) {
-						throw new PlaylistException("The answer of the IPTV server is too large");
+						throw new PlaylistException("The answer of the server is too large");
 					}
 				}
 			};
@@ -69,11 +69,14 @@ public final class Http {
 	}
 
 	public static Response get(String url) throws IOException {
-		return get(url, -1);
+		return get(url, -1, -1);
 	}
 
-	/** @param rangeStart first byte to request, or negative for a plain request */
-	static Response get(String url, long rangeStart) throws IOException {
+	/**
+	 * @param rangeStart first byte to request, or negative for a plain request
+	 * @param rangeEnd last byte to request, or negative for all of them
+	 */
+	static Response get(String url, long rangeStart, long rangeEnd) throws IOException {
 		URI uri = toUri(url);
 
 		for (int i = 0; i <= MAX_REDIRECTS; i++) {
@@ -85,7 +88,7 @@ public final class Http {
 			connection.setRequestProperty("User-Agent", "MinecraftIPTV/1.0");
 			connection.setRequestProperty("Accept", "*/*");
 			if (rangeStart >= 0) {
-				connection.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+				connection.setRequestProperty("Range", "bytes=" + rangeStart + "-" + (rangeEnd < 0 ? "" : rangeEnd));
 			}
 
 			boolean success = false;
@@ -97,7 +100,7 @@ public final class Http {
 					String location = connection.getHeaderField("Location");
 
 					if (location == null) {
-						throw new PlaylistException("The IPTV server sent an invalid redirect");
+						throw new PlaylistException("The server sent an invalid redirect");
 					}
 
 					uri = resolve(uri, location);
@@ -105,7 +108,7 @@ public final class Http {
 				}
 
 				if (status != HttpURLConnection.HTTP_OK && !(rangeStart >= 0 && status == HttpURLConnection.HTTP_PARTIAL)) {
-					throw new PlaylistException("The IPTV server answered HTTP " + status, status);
+					throw new PlaylistException("The server answered HTTP " + status, status);
 				}
 
 				Response response = new Response(connection, connection.getInputStream(), uri.toString());
@@ -120,14 +123,14 @@ public final class Http {
 			}
 		}
 
-		throw new PlaylistException("The IPTV server redirected too many times");
+		throw new PlaylistException("The server redirected too many times");
 	}
 
 	static URI resolve(URI base, String reference) throws PlaylistException {
 		try {
 			return toUri(base.resolve(reference.strip().replace(" ", "%20")).toString());
 		} catch (IllegalArgumentException e) {
-			throw new PlaylistException("The IPTV server sent an invalid address");
+			throw new PlaylistException("The server sent an invalid address");
 		}
 	}
 
@@ -142,16 +145,16 @@ public final class Http {
 			// Reported below.
 		}
 
-		throw new PlaylistException("The IPTV server uses an unsupported address");
+		throw new PlaylistException("The server uses an unsupported address");
 	}
 
 	public static PlaylistException sanitize(IOException e) {
 		return switch (e) {
 			case PlaylistException known -> known;
-			case UnknownHostException ignored -> new PlaylistException("Unknown IPTV server host");
-			case SocketTimeoutException ignored -> new PlaylistException("The IPTV server timed out");
-			case ConnectException ignored -> new PlaylistException("Could not connect to the IPTV server");
-			default -> new PlaylistException("Connection to the IPTV server failed (" + e.getClass().getSimpleName() + ")");
+			case UnknownHostException ignored -> new PlaylistException("Unknown server address");
+			case SocketTimeoutException ignored -> new PlaylistException("The server timed out");
+			case ConnectException ignored -> new PlaylistException("Could not connect to the server");
+			default -> new PlaylistException("Connection to the server failed (" + e.getClass().getSimpleName() + ")");
 		};
 	}
 }

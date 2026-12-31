@@ -17,11 +17,14 @@ import io.github.vinconstantin.minecraftiptv.net.Payloads;
 public class SearchScreen extends Screen {
 	private static final int WIDTH = 220;
 
+	private final Component hint;
 	private final Consumer<String> onSearch;
 	private EditBox input;
 
-	public SearchScreen(Consumer<String> onSearch) {
-		super(Component.translatable("minecraftiptv.menu.search_title"));
+	/** @param youtube whether this looks for videos instead of the content of the playlist */
+	public SearchScreen(boolean youtube, Consumer<String> onSearch) {
+		super(Component.translatable(youtube ? "minecraftiptv.menu.youtube.search" : "minecraftiptv.menu.search_title"));
+		hint = Component.translatable(youtube ? "minecraftiptv.menu.youtube.search_hint" : "minecraftiptv.menu.search_hint");
 		this.onSearch = onSearch;
 	}
 
@@ -32,7 +35,7 @@ public class SearchScreen extends Screen {
 		int top = height / 2 - 24;
 		input = new EditBox(font, left, top, WIDTH, 20, title);
 		input.setMaxLength(Payloads.MAX_TEXT);
-		input.setHint(Component.translatable("minecraftiptv.menu.search_hint").withStyle(ChatFormatting.DARK_GRAY));
+		input.setHint(hint.copy().withStyle(ChatFormatting.DARK_GRAY));
 		input.setValue(previous);
 		addRenderableWidget(input);
 		addRenderableWidget(new StringWidget(left, top - 18, WIDTH, 9, title, font));

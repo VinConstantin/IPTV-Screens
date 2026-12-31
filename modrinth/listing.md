@@ -6,14 +6,14 @@
 | --- | --- |
 | Name | IPTV Screens |
 | URL slug | `iptv-screens` |
-| Summary | Build a wall of black concrete and watch live TV, movies and shows on it with your friends, using your own playlist. |
+| Summary | Build a wall of black concrete and watch live TV, movies and shows on it with your friends, using your own playlist or YouTube. |
 | Description | Contents of `description.md` |
 | Project type | Mod |
 | Categories | Decoration, Social, Technology |
 | Environment | Required on both client and server |
 | License | MIT |
-| Source | https://github.com/VinConstantin/MinecraftIPTV |
-| Issues | https://github.com/VinConstantin/MinecraftIPTV/issues |
+| Source | https://github.com/VinConstantin/IPTV-Screens |
+| Issues | https://github.com/VinConstantin/IPTV-Screens/issues |
 
 Why not "Minecraft IPTV": Mojang's usage guidelines don't allow "Minecraft" as the primary or dominant part of a name.
 Other options: "Concrete TV" (`concrete-tv`), "IPTV" (`iptv`). All three slugs were free on 2026-12-31.
@@ -22,46 +22,46 @@ Other options: "Concrete TV" (`concrete-tv`), "IPTV" (`iptv`). All three slugs w
 
 | Field | Value |
 | --- | --- |
-| Version number | 1.2.0 |
-| Title | IPTV Screens 1.2.0 |
+| Version number | 1.4.0 |
+| Title | IPTV Screens 1.4.0 |
 | Channel | Release, or Beta if it has not been tested on a real server |
 | Loader | Fabric |
 | Game version | 26.4.1 |
 | Required dependency | Fabric API |
 | Optional dependency | Mod Menu |
-| File | `build/libs/iptv-screens-1.2.0.jar` (not the `-sources` jar) |
+| File | `build/libs/iptv-screens-1.4.0.jar` (not the `-sources` jar) |
 
 Changelog:
 
-> First release on Modrinth. Watch live channels, movies and TV shows from your own M3U playlist or Xtream Codes account on black concrete screens, together with other players.
+> First release on Modrinth. Watch live channels, movies and TV shows from your own M3U playlist or Xtream Codes account, and YouTube videos, on black concrete screens, together with other players.
 
-Versions 1.1.0 and 1.2.0 work together. Neither can talk to 1.0.0.
+Update the server and every player to 1.4.0 together: older versions do not know YouTube, and 1.0.0 cannot connect at all.
 
-## Images: make these yourself
+## Images
 
-Modrinth's content rules (section 6.2) forbid icons and gallery images created by or derived from generative AI. Use real screenshots.
+The files are in `gallery/`: 1920 x 1080 in-game screenshots of the mod, taken by an automated script in scenes the script built. They only show open films, no real channels, addresses or passwords.
 
-Press F1 to hide the interface and F2 to take a screenshot. Show video you have the right to publish: your own footage, or an open film such as Big Buck Bunny (CC BY, so credit it in the caption). Avoid TV channels, logos and sports broadcasts, and make sure no playlist address or password is visible.
+| File | Title | Description |
+| --- | --- | --- |
+| `1-outdoor-cinema.png` (featured) | Outdoor cinema | Build a screen as big as you like and watch together. Film: Big Buck Bunny, (c) Blender Foundation, CC BY 3.0. |
+| `2-living-room.png` | Living room TV | All you need is black concrete. Film: Big Buck Bunny, (c) Blender Foundation, CC BY 3.0. |
+| `3-movies.png` | Browse with posters | Right-click the screen to pick a movie, a show or a channel. Artwork: Blender open films, CC BY. |
+| `4-home-menu.png` | On-screen menu | Continue where you stopped. Films: Big Buck Bunny and Sintel, (c) Blender Foundation, CC BY 3.0. |
+| `5-controls-and-subtitles.png` | Controls and subtitles | Pause, jump and set your own volume on the screen. Film: Sintel, (c) Blender Foundation, CC BY 3.0. |
+| `6-languages.png` | Audio and subtitles | Choose the languages available in the file. Film: Sintel, (c) Blender Foundation, CC BY 3.0. |
+| `7-two-screens.png` | Several screens | Each screen can show something different. Films: Sintel and Big Buck Bunny, (c) Blender Foundation, CC BY 3.0. |
+| `8-settings.png` | Personal settings | Every player picks their own volume, quality and range. Film: Big Buck Bunny, (c) Blender Foundation, CC BY 3.0. |
 
-**Icon:** square PNG, 512 x 512. Build a 4 x 3 screen in a simple frame, show one bright, simple picture on it, and photograph it straight on. Crop to a square, then check that it is still readable at 64 x 64.
-
-**Gallery:** 1920 x 1080.
-
-| # | Shot | Title | Description |
-| --- | --- | --- | --- |
-| 1 (featured) | Outdoor cinema at night, 16 x 9 screen, a few players watching from behind | Outdoor cinema | Build a screen as big as you like and watch together. |
-| 2 | Cosy living room, 7 x 4 screen, sofa and lamps | Living room TV | All you need is black concrete. |
-| 3 | Two screens side by side in a bar | Several screens | Each screen can show its own channel. |
-| 4 | Chat open with `/iptv search` results, screen behind | Channel search | Search the playlist and click a result to watch. |
-| 5 | Settings screen (hold T + V). `5-settings.png` shows the old screen; `5-settings-1.1.png` is a small real screenshot of the new one | Personal settings | Every player picks their own volume, quality and range. |
+Modrinth's content rules (section 6.2) forbid icons and gallery images created by or derived from generative AI. No image generator was used here, but AI wrote the script that built and photographed the scenes.
 
 ## Before you submit
 
 - [ ] Apply the "Contains AI-generated content" disclosure: this description was written with AI, and rule 6.1 requires it. The rule also covers projects where a substantial portion of the code is AI output.
 - [ ] Check rule 6.2 if AI wrote most of the mod: projects that are primarily AI output may not be published publicly.
-- [ ] Make the GitHub repository public. Its address returned 404 on 2026-12-31, so the source and issue links would be broken.
+- [x] The GitHub repository is public, at its new address.
 - [x] Use the same name in `fabric.mod.json` and the language files.
-- [ ] Replace the images: 1 to 4 were made for 1.0.0 and none shows the new on-screen menu. Check that each one follows the rule above about real screenshots.
-- [x] Compare `description.md` with the final code. It describes 1.2.0 as of 2026-12-31.
+- [ ] Decide about YouTube: its terms do not allow playback outside of its own player, and the mod downloads two programs (yt-dlp, Deno) after the player agrees. A moderator may ask about either one.
+- [ ] Upload the pictures from `gallery/`. Check that the project icon follows the rule about AI images.
+- [x] Compare `description.md` with the final code. It describes 1.4.0 as of 2026-12-31.
 
 Rules: https://modrinth.com/legal/rules and https://www.minecraft.net/en-us/usage-guidelines

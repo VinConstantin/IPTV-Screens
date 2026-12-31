@@ -73,12 +73,20 @@ public final class StreamRelay implements AutoCloseable {
 
 	/** A channel: reconnects forever. */
 	public static StreamRelay live(String url, String label) {
-		return new StreamRelay(() -> new LiveSource(url), null, label);
+		return live(() -> url, label);
+	}
+
+	public static StreamRelay live(LiveSource.Address address, String label) {
+		return new StreamRelay(() -> new LiveSource(address), null, label);
 	}
 
 	/** A movie or an episode, continuing from the position of the session. @param onEnded called from another thread */
 	public static StreamRelay file(String url, String label, FileSession session, Runnable onEnded) {
-		return new StreamRelay(() -> new FileSource(url, session), onEnded, label);
+		return file(() -> MediaFiles.single(url), label, session, onEnded);
+	}
+
+	public static StreamRelay file(MediaFiles.Locator locator, String label, FileSession session, Runnable onEnded) {
+		return new StreamRelay(() -> new FileSource(locator, session), onEnded, label);
 	}
 
 	/** @param previous closed relays of the same account, whose connections must end before this one opens */

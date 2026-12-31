@@ -289,6 +289,7 @@ final class ScreenUi {
 			case MOVIES -> Icon.MOVIES;
 			case SERIES -> Icon.SERIES;
 			case SEARCH -> Icon.SEARCH;
+			case YOUTUBE -> Icon.YOUTUBE;
 		};
 	}
 
@@ -327,7 +328,7 @@ final class ScreenUi {
 	}
 
 	private void layoutTabs(MenuView menu, float header) {
-		List<Tab> tabs = List.of(Tab.HOME, Tab.LIVE, Tab.MOVIES, Tab.SERIES);
+		List<Tab> tabs = List.of(Tab.HOME, Tab.LIVE, Tab.MOVIES, Tab.SERIES, Tab.YOUTUBE);
 		float close = menu.closable() ? 20 : 0;
 		float needed = 2 * MARGIN + close + tabWidth(Tab.SEARCH, true);
 
@@ -397,7 +398,19 @@ final class ScreenUi {
 
 		float countWidth = font.width(count);
 		text(count, width - MARGIN - countWidth, top + 3, 1, GREY);
-		text(fit(menu.title().getString(), width - MARGIN - countWidth - 8 - x), x, top + 3, 1, CREAM);
+		float right = width - MARGIN - countWidth - 8;
+
+		if (menu.tab() == Tab.YOUTUBE && menu.style() != Style.ROWS) {
+			// The button of the header is easy to take for the search of the playlist.
+			String label = translate("youtube.search");
+			float searchWidth = 22 + font.width(label);
+			right -= searchWidth;
+			face(right, top - 1, searchWidth, 15, Icon.SEARCH, label, RAISED, CREAM);
+			button(right, top - 1, searchWidth, 15, label, ScreenAction.MENU_SEARCH, 0);
+			right -= 6;
+		}
+
+		text(fit(menu.title().getString(), right - x), x, top + 3, 1, CREAM);
 		return top + 18;
 	}
 
@@ -425,9 +438,9 @@ final class ScreenUi {
 		float cardsTop = top + 14;
 		float available = bottom - cardsTop;
 		float cardHeight = recent ? Math.min(available * 0.36F, 70) : Math.min(available - 6, 90);
-		float cardWidth = (width - 2 * MARGIN - 12) / 3;
+		float cardWidth = (width - 2 * MARGIN - 18) / 4;
 		centered(menu.title().getString(), 0, top + 1, width, 1, CREAM);
-		List<Tab> tabs = List.of(Tab.LIVE, Tab.MOVIES, Tab.SERIES);
+		List<Tab> tabs = List.of(Tab.LIVE, Tab.MOVIES, Tab.SERIES, Tab.YOUTUBE);
 
 		for (int i = 0; i < tabs.size(); i++) {
 			Tab tab = tabs.get(i);
@@ -495,10 +508,11 @@ final class ScreenUi {
 	/** A picture with its name below, or next to it on very wide screens. */
 	private void layoutCard(Tab tab, MenuView.Entry entry, Style style, float x, float y, float cardWidth, float cardHeight, boolean hot) {
 		boolean poster = style == Style.POSTERS;
+		boolean video = style == Style.VIDEOS;
 		int lines = style == Style.TILES ? 1 : 2;
-		float captionHeight = lines * 6 + 2;
+		float captionHeight = (video ? 3 : lines) * 6 + 2;
 		float pictureHeight = cardHeight - captionHeight;
-		float pictureWidth = poster ? Math.min(cardWidth, pictureHeight / 1.5F) : Math.min(cardWidth, pictureHeight * 2.2F);
+		float pictureWidth = poster ? Math.min(cardWidth, pictureHeight / 1.5F) : Math.min(cardWidth, pictureHeight * (video ? 16 / 9F : 2.2F));
 		boolean beside = cardWidth > pictureWidth * 2.2F;
 
 		if (beside) {
@@ -506,6 +520,8 @@ final class ScreenUi {
 			pictureWidth = poster ? pictureHeight / 1.5F : Math.min(cardWidth / 2, pictureHeight * 1.8F);
 		} else if (poster) {
 			pictureHeight = Math.min(pictureHeight, pictureWidth * 1.5F);
+		} else if (video) {
+			pictureHeight = Math.min(pictureHeight, pictureWidth * 9 / 16);
 		}
 
 		float pictureX = beside ? x : x + (cardWidth - pictureWidth) / 2;
@@ -520,7 +536,7 @@ final class ScreenUi {
 		ScreenTexture texture = images == null ? null : images.get(entry.image());
 
 		if (texture != null) {
-			boolean fill = poster && texture.aspect() < 1;
+			boolean fill = poster && texture.aspect() < 1 || video && texture.aspect() > 1.2F;
 			float inset = fill || style == Style.HOME && texture.aspect() < 1 ? 0 : 2;
 			picture(texture, pictureX + inset, y + inset, pictureWidth - 2 * inset, pictureHeight - 2 * inset, fill);
 		} else {
@@ -550,6 +566,10 @@ final class ScreenUi {
 		for (String line : wrap(name, cardWidth / SMALL, lines)) {
 			centered(line, x, textY, cardWidth, SMALL, color);
 			textY += 6;
+		}
+
+		if (video) {
+			centered(fit(entry.detail().getString(), cardWidth / SMALL), x, textY, cardWidth, SMALL, GREY);
 		}
 	}
 

@@ -113,7 +113,7 @@ public final class Catalog {
 			case LIVE -> download("get_live_categories", "get_live_streams", kind, "stream_id");
 			case MOVIE -> download("get_vod_categories", "get_vod_streams", kind, "stream_id");
 			case SERIES -> download("get_series_categories", "get_series", kind, "series_id");
-			case EPISODE -> throw new IllegalArgumentException("Episodes belong to a show");
+			case EPISODE, YOUTUBE, YOUTUBE_LIVE -> throw new IllegalArgumentException("Not a section of the playlist: " + kind);
 		});
 	}
 

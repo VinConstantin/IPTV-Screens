@@ -26,12 +26,13 @@ public record MenuView(int revision, Tab tab, Style style, Component title, Comp
 		LIVE,
 		MOVIES,
 		SERIES,
-		SEARCH
+		SEARCH,
+		YOUTUBE
 	}
 
 	/** How entries are arranged. */
 	public enum Style {
-		/** The three sections, and below them what was watched recently. */
+		/** The sections, and below them what was watched recently. */
 		HOME(6, 1),
 		/** Names with a number, for categories. */
 		LIST(2, 8),
@@ -40,7 +41,9 @@ public record MenuView(int revision, Tab tab, Style style, Component title, Comp
 		/** Wide pictures, for channel logos. */
 		TILES(4, 3),
 		/** Tall pictures. */
-		POSTERS(8, 2);
+		POSTERS(8, 2),
+		/** Wide pictures with a long name and a detail. */
+		VIDEOS(4, 2);
 
 		public final int columns;
 		public final int rows;

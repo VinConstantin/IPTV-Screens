@@ -8,7 +8,10 @@ public enum MediaKind {
 	MOVIE,
 	/** Not playable itself: a container of episodes. */
 	SERIES,
-	EPISODE;
+	EPISODE,
+	/** A YouTube video, found without the playlist. */
+	YOUTUBE,
+	YOUTUBE_LIVE;
 
 	public static final Codec<MediaKind> CODEC = Codec.STRING.comapFlatMap(name -> {
 		try {
@@ -17,4 +20,8 @@ public enum MediaKind {
 			return DataResult.error(() -> "Unknown media kind " + name);
 		}
 	}, MediaKind::name);
+
+	public boolean isYouTube() {
+		return this == YOUTUBE || this == YOUTUBE_LIVE;
+	}
 }

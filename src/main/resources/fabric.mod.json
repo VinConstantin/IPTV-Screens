@@ -3,14 +3,14 @@
 	"id": "minecraftiptv",
 	"version": "${version}",
 	"name": "IPTV Screens",
-	"description": "Watch the live TV, movies and shows of your own IPTV playlist together, on black concrete screens.",
+	"description": "Watch the live TV, movies and shows of your own IPTV playlist, and YouTube, together on black concrete screens.",
 	"authors": [
 		"VinConstantin"
 	],
 	"contact": {
-		"homepage": "https://github.com/VinConstantin/MinecraftIPTV",
-		"sources": "https://github.com/VinConstantin/MinecraftIPTV",
-		"issues": "https://github.com/VinConstantin/MinecraftIPTV/issues"
+		"homepage": "https://github.com/VinConstantin/IPTV-Screens",
+		"sources": "https://github.com/VinConstantin/IPTV-Screens",
+		"issues": "https://github.com/VinConstantin/IPTV-Screens/issues"
 	},
 	"license": "MIT",
 	"icon": "assets/minecraftiptv/icon.png",

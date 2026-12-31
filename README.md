@@ -1,14 +1,15 @@
 # IPTV Screens
 
-A Fabric mod to watch the live TV, movies and TV shows of your own IPTV playlist on black concrete screens, together with the other players.
+A Fabric mod to watch the live TV, movies and TV shows of your own IPTV playlist, and YouTube, on black concrete screens, together with the other players.
 
 - **Any size**: build a wall of black concrete, from 1x1 to 64x64 blocks.
 - **On-screen menu**: right-click the screen, from up to 64 blocks away, to browse posters and channel logos, search, or continue what you were watching. Everybody in front of the screen sees the same menu.
 - **Movies and episodes**: pause, jump, resume where you stopped, next episode starts by itself.
 - **Languages and subtitles**: choose them while watching a movie or an episode. The next episodes keep your choice.
+- **YouTube**: browse, search and watch videos, playlists and livestreams.
 - **Multiplayer**: the Minecraft server opens *one* connection to the IPTV provider and shares it with the players near the screen, so an account limited to one connection is enough for everybody.
 - **Directional sound** that fades with distance, or keeps the same volume in a fixed radius.
-- **Nothing else to install**: FFmpeg is included for Windows, Linux (x64, ARM64) and macOS.
+- **No video player to install**: FFmpeg is included for Windows, Linux (x64, ARM64) and macOS.
 
 ## Requirements
 
@@ -48,6 +49,7 @@ All of them act on the screen you are looking at.
 | `/iptv channel <name>` | Watch a channel |
 | `/iptv movie <name>` | Watch a movie |
 | `/iptv series <name> [S01E02]` | Watch an episode, the first one by default |
+| `/iptv youtube [search or link]` | Open YouTube, or play the best result or the link |
 | `/iptv search <text>` | Search everything, with clickable results |
 | `/iptv play`, `pause`, `stop` | `stop` goes back to the menu |
 | `/iptv seek <1:23:45, 90, +30 or -30>` | Jump inside a movie or an episode |
@@ -55,6 +57,17 @@ All of them act on the screen you are looking at.
 | `/iptv menu`, `info` | |
 | `/iptv refresh` | Download the playlist again |
 | `/iptv remove` | Remove the screen, not the blocks |
+
+## YouTube
+
+Choose **YouTube** in the menu of a screen to browse topics, or search for videos, channels, playlists and livestreams. Pasting a link works too. Without an IPTV playlist, `/iptv youtube` sets up a screen that only has YouTube.
+
+- **First use:** the server needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which are not in the mod. Nothing is downloaded until somebody allowed to set up screens chooses **Set up YouTube**. The server (your own computer in singleplayer) then gets them from their official GitHub releases, about 70 MB, checks their SHA-256 checksums, and keeps them in `iptv-screens/youtube` in the game folder. yt-dlp is updated from the same place. Players joining a server download nothing.
+- **Starting a video takes about 10 seconds**, because YouTube makes the server wait. Jumping inside it is quick.
+- Up to 1080p, in H.264. Subtitles written by the author work, automatic captions do not.
+- Private, age-restricted and members-only videos do not play. YouTube often blocks servers hosted in data centers ("confirm you're not a bot"); the mod does not work around that.
+- YouTube changes often, so this can stop working until yt-dlp is updated.
+- **This is not an official YouTube feature.** YouTube's terms of service do not allow watching videos outside of its own player without permission. Whether to use it is your decision; set `youtube` to `false` in `config/minecraftiptv-server.json` to turn it off.
 
 ## Settings
 
@@ -68,6 +81,8 @@ All of them act on the screen you are looking at.
 | `channelPermissionLevel` | 0 | Permission level to use screens; 0 is everybody |
 | `maxScreenSize` | 64 | Largest side of a screen, in blocks |
 | `maxViewDistance` | 128 | No video is sent to players further than this |
+| `youtube` | true | Whether screens can play YouTube |
+| `youtubeMaxQuality` | 1080 | Best YouTube picture, in lines (144 to 1080); less needs less bandwidth |
 
 Permission mods can use the nodes `minecraftiptv:setup` and `minecraftiptv:use` instead of these levels. The owner of a singleplayer world can always do everything.
 
@@ -81,7 +96,7 @@ Permission mods can use the nodes `minecraftiptv:setup` and `minecraftiptv:use` 
 - One account usually allows one stream at a time, so two screens with different channels need an account with two connections. Two screens on the same channel share one.
 - Live channels must be MPEG-TS or unencrypted HLS. Movies can be MKV, MP4, AVI... with H.264, H.265 or MPEG video. AV1 and VP9 movies are not supported.
 - Text (SRT, ASS...) and picture (PGS, DVD) subtitles inside movies and episodes work. Those of live channels do not.
-- Versions 1.1 and later cannot talk to version 1.0: update the server and every player together.
+- Update the server and every player to 1.4 together. Version 1.0 cannot talk to later versions, and older versions do not know YouTube.
 - Only use playlists you have the right to watch and to show to others.
 
 ## Building
@@ -93,7 +108,7 @@ Needs a JDK 25.
 ./gradlew runClientGameTest     # plays the test videos in a real game
 ```
 
-The game test sometimes stalls on the title screen, in the startup of Fabric's test framework; stop it and run it again. Set `IPTV_TEST_PROVIDER` to `<server> <username> <password>` and `IPTV_TEST_COMMANDS` to for example `channel Some Channel;movie Some Movie` to try it with a real provider instead of the built-in one.
+The game test sometimes stalls on the title screen, in the startup of Fabric's test framework; stop it and run it again. Set `IPTV_TEST_PROVIDER` to `<server> <username> <password>` and `IPTV_TEST_COMMANDS` to for example `channel Some Channel;movie Some Movie` to try it with a real provider instead of the built-in one. `IPTV_TEST_PART=youtube` only runs the YouTube part, and `IPTV_TEST_YOUTUBE` set to searches or links separated by `;` tries the real site.
 
 ## License
 

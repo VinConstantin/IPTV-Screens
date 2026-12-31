@@ -18,7 +18,7 @@ import io.github.vinconstantin.minecraftiptv.playlist.PlaylistException;
  * Reads a live channel, either a continuous MPEG-TS response or an HLS playlist of MPEG-TS segments,
  * and outputs blocks that always start on a TS packet boundary.
  */
-final class LiveSource implements StreamSource {
+public final class LiveSource implements StreamSource {
 	static final int PACKET = 188;
 	static final int BLOCK = PACKET * 170;
 	private static final int MIN_BLOCK = PACKET * 64;
@@ -26,20 +26,25 @@ final class LiveSource implements StreamSource {
 	private static final byte SYNC = 0x47;
 	private static final int MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 
-	private final String url;
+	/** Finds where to connect, right before connecting. */
+	public interface Address {
+		String get() throws IOException;
+	}
+
+	private final Address address;
 	private Consumer<byte[]> output;
 	private volatile boolean closed;
 	private volatile Http.Response current;
 
-	LiveSource(String url) {
-		this.url = url;
+	LiveSource(Address address) {
+		this.address = address;
 	}
 
 	@Override
 	public void run(Consumer<byte[]> output) throws IOException {
 		this.output = output;
 
-		try (Http.Response response = open(url)) {
+		try (Http.Response response = open(address.get())) {
 			PushbackInputStream in = new PushbackInputStream(response.body(), SNIFF);
 			byte[] head = in.readNBytes(SNIFF);
 			in.unread(head);

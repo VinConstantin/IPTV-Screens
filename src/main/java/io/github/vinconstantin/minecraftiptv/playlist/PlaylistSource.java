@@ -24,6 +24,9 @@ public record PlaylistSource(String url, String username, String password) {
 			Codec.STRING.optionalFieldOf("password", "").forGetter(PlaylistSource::password)
 	).apply(i, PlaylistSource::new));
 
+	/** For screens that only show YouTube. */
+	public static final PlaylistSource YOUTUBE = new PlaylistSource("https://www.youtube.com", "", "");
+
 	public record Parsed(PlaylistSource source, String query) {
 	}
 

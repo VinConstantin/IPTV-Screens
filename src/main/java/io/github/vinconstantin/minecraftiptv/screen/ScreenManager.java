@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
@@ -24,6 +25,7 @@ import net.minecraft.world.level.block.Blocks;
 import io.github.vinconstantin.minecraftiptv.ScreenAccess;
 import io.github.vinconstantin.minecraftiptv.ServerConfig;
 import io.github.vinconstantin.minecraftiptv.menu.MenuView;
+import io.github.vinconstantin.minecraftiptv.menu.PlayQueue;
 import io.github.vinconstantin.minecraftiptv.menu.Thumbnails;
 import io.github.vinconstantin.minecraftiptv.menu.TvMenu;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
@@ -37,6 +39,7 @@ import io.github.vinconstantin.minecraftiptv.relay.FileSession;
 import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.relay.StreamRelay;
 import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
+import io.github.vinconstantin.minecraftiptv.youtube.YouTube;
 
 /** Server side of the mod: owns the screens and decides who receives what. Server thread only. */
 public final class ScreenManager implements AutoCloseable {
@@ -51,7 +54,7 @@ public final class ScreenManager implements AutoCloseable {
 	/** @param screen null for channels, which screens can share; files have a position of their own */
 	private record RelayKey(PlaylistSource source, String url, UUID screen) {
 		private static RelayKey of(TvScreen screen, MediaItem media) {
-			return new RelayKey(screen.source(), media.url(), media.isLive() ? null : screen.id());
+			return new RelayKey(media.kind().isYouTube() ? PlaylistSource.YOUTUBE : screen.source(), media.url(), media.isLive() ? null : screen.id());
 		}
 	}
 
@@ -73,6 +76,8 @@ public final class ScreenManager implements AutoCloseable {
 
 	private final MinecraftServer server;
 	private final ServerConfig config;
+	/** Null when the server does not allow it. */
+	private final YouTube youtube;
 	private final CatalogLoader catalogs = new CatalogLoader();
 	private final Thumbnails thumbnails = new Thumbnails();
 	private final Map<RelayKey, StreamRelay> relays = new HashMap<>();
@@ -85,6 +90,7 @@ public final class ScreenManager implements AutoCloseable {
 	/** The last languages each viewer was told about. */
 	private final Map<ViewerKey, MediaTracks> sentTracks = new HashMap<>();
 	private final Map<UUID, OpenMenu> menus = new HashMap<>();
+	private final Map<UUID, PlayQueue> queues = new HashMap<>();
 	private final Map<ViewerKey, Watching> viewers = new HashMap<>();
 	private final Map<UUID, Integer> sessions = new HashMap<>();
 	private final Map<UUID, ResourceKey<Level>> syncedDimensions = new HashMap<>();
@@ -94,6 +100,7 @@ public final class ScreenManager implements AutoCloseable {
 	public ScreenManager(MinecraftServer server, ServerConfig config) {
 		this.server = server;
 		this.config = config;
+		youtube = config.youtube ? new YouTube(FabricLoader.getInstance().getGameDir().resolve("iptv-screens").resolve("youtube"), config.youtubeMaxQuality) : null;
 	}
 
 	public ServerConfig config() {
@@ -102,6 +109,11 @@ public final class ScreenManager implements AutoCloseable {
 
 	public CatalogLoader catalogs() {
 		return catalogs;
+	}
+
+	/** Null when the server does not allow it. */
+	public YouTube youtube() {
+		return youtube;
 	}
 
 	public static boolean isScreenBlock(Level level, BlockPos pos) {
@@ -139,19 +151,26 @@ public final class ScreenManager implements AutoCloseable {
 		sessions.remove(id);
 		menus.remove(id);
 		tracks.remove(id);
+		queues.remove(id);
 	}
 
-	/** Starts a channel, a movie or an episode from the beginning. */
+	/** Starts anything from the beginning. */
 	public void play(ServerLevel level, UUID id, MediaItem media) {
-		play(level, id, media, 0);
+		play(level, id, media, 0, PlayQueue.EMPTY);
 	}
 
-	private void play(ServerLevel level, UUID id, MediaItem media, double position) {
+	/** Starts the first video of a list. */
+	public void play(ServerLevel level, UUID id, PlayQueue queue) {
+		play(level, id, queue.items().getFirst(), 0, queue);
+	}
+
+	private void play(ServerLevel level, UUID id, MediaItem media, double position, PlayQueue queue) {
 		TvScreen screen = current(level, id);
 
 		if (screen != null) {
 			menus.remove(id);
 			tracks.remove(id);
+			queues.put(id, queue);
 			put(level, screen.withMedia(Optional.of(media), position));
 			sendMenu(level, id);
 		}
@@ -218,6 +237,15 @@ public final class ScreenManager implements AutoCloseable {
 		}
 
 		MediaItem media = screen.media().get();
+
+		if (media.kind().isYouTube()) {
+			PlayQueue queue = queues.getOrDefault(id, PlayQueue.EMPTY);
+			Optional<MediaItem> next = queue.step(media, offset);
+			next.ifPresent(video -> play(level, id, video, 0, queue));
+			callback.accept(next.isPresent());
+			return;
+		}
+
 		catalogs.load(screen.source()).thenCompose(catalog -> catalog.step(media, offset)).whenCompleteAsync((next, error) -> {
 			TvScreen now = ScreenStorage.of(level).get(id);
 
@@ -257,7 +285,9 @@ public final class ScreenManager implements AutoCloseable {
 			ScreenStorage.of(level).put(screen);
 		}
 
-		if (screen != null && screen.media().isPresent() && screen.media().get().kind() == MediaKind.EPISODE) {
+		MediaKind kind = screen == null ? null : screen.media().map(MediaItem::kind).orElse(null);
+
+		if (kind == MediaKind.EPISODE || kind == MediaKind.YOUTUBE && queues.getOrDefault(id, PlayQueue.EMPTY).continues()) {
 			step(level, id, 1, found -> {
 				if (!found) {
 					stop(level, id);
@@ -279,6 +309,17 @@ public final class ScreenManager implements AutoCloseable {
 		}
 	}
 
+	/** Shows the YouTube page, or what a text finds there. */
+	public void openYouTube(ServerLevel level, UUID id, String query) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen != null) {
+			OpenMenu open = menu(level, screen);
+			open.lastUsed = System.nanoTime();
+			open.menu.openYouTube(query);
+		}
+	}
+
 	private OpenMenu menu(ServerLevel level, TvScreen screen) {
 		UUID id = screen.id();
 		return menus.computeIfAbsent(id, key -> new OpenMenu(new TvMenu(server, thumbnails::numberOf, new TvMenu.Host() {
@@ -293,8 +334,13 @@ public final class ScreenManager implements AutoCloseable {
 			}
 
 			@Override
-			public void play(MediaItem media, double position) {
-				ScreenManager.this.play(level, id, media, position);
+			public YouTube youtube() {
+				return youtube;
+			}
+
+			@Override
+			public void play(MediaItem media, double position, PlayQueue queue) {
+				ScreenManager.this.play(level, id, media, position, queue);
 			}
 
 			@Override
@@ -358,8 +404,8 @@ public final class ScreenManager implements AutoCloseable {
 			case SET_AUDIO -> selectTrack(level, id, false, payload.value());
 			case SET_SUBTITLES -> selectTrack(level, id, true, payload.value());
 			case MENU_ENTRY -> {
-				if (open != null) {
-					open.menu.click(payload.revision(), payload.value());
+				if (open != null && !open.menu.click(payload.revision(), payload.value(), ScreenAccess.canSetup(player.getPermissionContext()))) {
+					player.sendSystemMessage(Component.translatable("minecraftiptv.command.no_setup_permission"));
 				}
 			}
 			case MENU_BACK -> {
@@ -466,7 +512,9 @@ public final class ScreenManager implements AutoCloseable {
 			}
 		};
 
-		if (relay == null) {
+		if (relay == null && youtube == null && screen.media().orElseThrow().kind().isYouTube()) {
+			viewer.onStatus(StreamStatus.FAILED, "YouTube is turned off on this server");
+		} else if (relay == null) {
 			viewer.onStatus(StreamStatus.FAILED, "This account only allows " + screen.maxConnections() + " stream(s) at the same time");
 		} else {
 			relay.addViewer(key, viewer);
@@ -487,7 +535,11 @@ public final class ScreenManager implements AutoCloseable {
 			return existing;
 		}
 
-		if (screen.maxConnections() > 0) {
+		if (media.kind().isYouTube() && youtube == null) {
+			return null;
+		}
+
+		if (screen.maxConnections() > 0 && !media.kind().isYouTube()) {
 			// Make room by dropping the streams of this account that nobody watches anymore.
 			closeRelays((other, relay) -> other.source.equals(key.source) && !relay.hasViewers());
 			long active = relays.keySet().stream().filter(other -> other.source.equals(key.source)).count();
@@ -500,16 +552,19 @@ public final class ScreenManager implements AutoCloseable {
 		StreamRelay relay;
 
 		if (media.isLive()) {
-			relay = StreamRelay.live(media.url(), media.name());
+			relay = media.kind().isYouTube() ? StreamRelay.live(youtube.live(media), media.name()) : StreamRelay.live(media.url(), media.name());
 		} else {
 			FileSession file = new FileSession(screen.position(), screen.audio(), screen.subtitles());
 			files.put(screen.id(), file);
-			relay = StreamRelay.file(media.url(), media.name(), file, () -> server.execute(() -> onFileEnded(level, screen.id(), file)));
+			Runnable onEnded = () -> server.execute(() -> onFileEnded(level, screen.id(), file));
+			relay = media.kind().isYouTube() ? StreamRelay.file(youtube.files(media), media.name(), file, onEnded)
+					: StreamRelay.file(media.url(), media.name(), file, onEnded);
 		}
 
 		relays.put(key, relay);
 		closing.removeIf(old -> !old.relay.isRunning());
-		relay.start(closing.stream().filter(old -> old.source.equals(key.source)).map(Closing::relay).toList());
+		// YouTube has no limit of connections to wait for.
+		relay.start(closing.stream().filter(old -> old.source.equals(key.source) && !media.kind().isYouTube()).map(Closing::relay).toList());
 		return relay;
 	}
 
@@ -603,6 +658,7 @@ public final class ScreenManager implements AutoCloseable {
 			updateViewers();
 			sendProgress();
 			closeIdleMenus();
+			List.copyOf(menus.values()).forEach(open -> open.menu.tick());
 			closeRelays((key, relay) -> relay.idleNanos() > RELAY_LINGER_NANOS);
 		}
 	}
