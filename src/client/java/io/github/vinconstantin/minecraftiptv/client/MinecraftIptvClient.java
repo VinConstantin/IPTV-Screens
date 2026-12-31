@@ -1,23 +1,21 @@
 package io.github.vinconstantin.minecraftiptv.client;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
-import net.minecraft.client.KeyMapping;
 
-import io.github.vinconstantin.minecraftiptv.MinecraftIptv;
-import io.github.vinconstantin.minecraftiptv.client.gui.IptvOptionsScreen;
+import io.github.vinconstantin.minecraftiptv.client.gui.PlaylistScreen;
 import io.github.vinconstantin.minecraftiptv.media.Natives;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
 
 public class MinecraftIptvClient implements ClientModInitializer {
 	private static ClientConfig config;
 	private static ClientScreens screens;
+	private static boolean playlistRequested;
 
 	public static ClientConfig config() {
 		return config;
@@ -25,6 +23,22 @@ public class MinecraftIptvClient implements ClientModInitializer {
 
 	public static ClientScreens screens() {
 		return screens;
+	}
+
+	/** The command alone uses the default playlist, or asks for it the first time. */
+	private static boolean allowCommand(String command) {
+		if (!command.strip().equals("iptv") || !ClientPlayNetworking.canSend(Payloads.Setup.TYPE)) {
+			return true;
+		} else if (screens.setupDefault()) {
+			return false;
+		} else if (screens.target(1) != null) {
+			// This screen already works: the server opens its menu.
+			return true;
+		}
+
+		// The chat is still open and would close the new screen as well.
+		playlistRequested = true;
+		return false;
 	}
 
 	@Override
@@ -38,13 +52,19 @@ public class MinecraftIptvClient implements ClientModInitializer {
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Data.TYPE, (payload, context) -> screens.onData(payload));
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Progress.TYPE, (payload, context) -> screens.onProgress(payload));
 		ClientPlayNetworking.registerGlobalReceiver(Payloads.Menu.TYPE, (payload, context) -> screens.onMenu(payload));
-		ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> client.execute(screens::clear));
+		ClientPlayNetworking.registerGlobalReceiver(Payloads.Image.TYPE, (payload, context) -> screens.onImage(payload));
+		ClientPlayNetworking.registerGlobalReceiver(Payloads.Tracks.TYPE, (payload, context) -> screens.onTracks(payload));
+		ClientSendMessageEvents.ALLOW_COMMAND.register(MinecraftIptvClient::allowCommand);
+		// Leaving a server is handled by MinecraftMixin. Closing the game can take a while afterwards.
+		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> screens.clear());
 
-		KeyMapping settingsKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.minecraftiptv.settings",
-				InputConstants.KEY_K, KeyMapping.Category.register(MinecraftIptv.id("main"))));
+		SettingsShortcut shortcut = new SettingsShortcut();
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
-			while (settingsKey.consumeClick()) {
-				client.gui.setScreen(new IptvOptionsScreen(client.gui.screen()));
+			shortcut.tick(client, config);
+
+			if (playlistRequested) {
+				playlistRequested = false;
+				client.gui.setScreen(new PlaylistScreen(null, screens::setupDefault));
 			}
 
 			screens.tick(client);

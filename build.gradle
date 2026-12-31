@@ -3,7 +3,7 @@ plugins {
 }
 
 base {
-	archivesName = 'minecraft-iptv'
+	archivesName = 'iptv-screens'
 }
 
 repositories {
@@ -93,6 +93,6 @@ test {
 
 jar {
 	from('LICENSE') {
-		rename { "${it}_minecraft-iptv" }
+		rename { "${it}_iptv-screens" }
 	}
 }

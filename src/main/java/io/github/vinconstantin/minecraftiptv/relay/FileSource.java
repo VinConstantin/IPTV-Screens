@@ -5,9 +5,13 @@ import static org.bytedeco.ffmpeg.global.avformat.*;
 import static org.bytedeco.ffmpeg.global.avutil.*;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import org.bytedeco.ffmpeg.avcodec.AVPacket;
 import org.bytedeco.ffmpeg.avformat.AVFormatContext;
@@ -16,6 +20,7 @@ import org.bytedeco.ffmpeg.avformat.AVStream;
 import org.bytedeco.ffmpeg.avformat.Read_packet_Pointer_BytePointer_int;
 import org.bytedeco.ffmpeg.avformat.Seek_Pointer_long_int;
 import org.bytedeco.ffmpeg.avformat.Write_packet_Pointer_BytePointer_int;
+import org.bytedeco.ffmpeg.avutil.AVDictionaryEntry;
 import org.bytedeco.ffmpeg.avutil.AVRational;
 import org.bytedeco.javacpp.BytePointer;
 import org.bytedeco.javacpp.Pointer;
@@ -23,6 +28,7 @@ import org.bytedeco.javacpp.PointerPointer;
 
 import io.github.vinconstantin.minecraftiptv.media.Natives;
 import io.github.vinconstantin.minecraftiptv.playlist.PlaylistException;
+import io.github.vinconstantin.minecraftiptv.relay.MediaTracks.Track;
 
 /**
  * Turns a movie file (MKV, MP4, AVI...) into a live-like MPEG-TS stream, so that several players can watch it in sync
@@ -164,6 +170,7 @@ final class FileSource implements StreamSource {
 		AVFormatContext target = new AVFormatContext(null);
 		AVPacket packet = av_packet_alloc();
 		boolean opened = false;
+		SubtitleReader subtitleReader = null;
 
 		try {
 			source.pb(inputIo);
@@ -178,7 +185,16 @@ final class FileSource implements StreamSource {
 			}
 
 			int video = findStream(source, AVMEDIA_TYPE_VIDEO, VIDEO_CODECS);
-			int audio = findStream(source, AVMEDIA_TYPE_AUDIO, AUDIO_CODECS);
+			List<Integer> audios = findStreams(source, AVMEDIA_TYPE_AUDIO, stream -> AUDIO_CODECS.contains(stream.codecpar().codec_id()));
+			List<Integer> subtitles = findStreams(source, AVMEDIA_TYPE_SUBTITLE, SubtitleReader::supports);
+			List<Track> audioTracks = audios.stream().map(index -> track(source.streams(index))).toList();
+			List<Track> subtitleTracks = subtitles.stream().map(index -> track(source.streams(index))).toList();
+			int chosenAudio = session.audio().map(choice -> choice.find(audioTracks)).orElse(-1);
+			int chosenSubtitle = session.subtitles().map(choice -> choice.find(subtitleTracks)).orElse(-1);
+			chosenAudio = chosenAudio >= 0 ? chosenAudio : audios.indexOf(findStream(source, AVMEDIA_TYPE_AUDIO, AUDIO_CODECS));
+			int audio = chosenAudio < 0 ? -1 : audios.get(chosenAudio);
+			int subtitle = chosenSubtitle < 0 ? -1 : subtitles.get(chosenSubtitle);
+			session.setTracks(new MediaTracks(audioTracks, subtitleTracks, chosenAudio, chosenSubtitle));
 
 			if (video < 0) {
 				int any = av_find_best_stream(source, AVMEDIA_TYPE_VIDEO, -1, -1, (PointerPointer<?>) null, 0);
@@ -194,6 +210,22 @@ final class FileSource implements StreamSource {
 				addStream(target, source.streams(audio));
 			}
 
+			if (subtitle >= 0) {
+				subtitleReader = SubtitleReader.open(source.streams(subtitle));
+				AVStream data = avformat_new_stream(target, null);
+				// Metadata is the only kind of stream that MPEG-TS carries without looking into it.
+				data.codecpar().codec_type(AVMEDIA_TYPE_DATA);
+				data.codecpar().codec_id(AV_CODEC_ID_SMPTE_KLV);
+				// Do not hold back the picture until the next subtitle.
+				target.max_interleave_delta(500_000);
+			}
+
+			for (int i = 0; i < source.nb_streams(); i++) {
+				if (i != video && i != audio && i != subtitle) {
+					source.streams(i).discard(AVDISCARD_ALL);
+				}
+			}
+
 			check(avformat_write_header(target, (PointerPointer<?>) null));
 			long startTime = source.start_time() == AV_NOPTS_VALUE ? 0 : source.start_time();
 			double duration = source.duration() == AV_NOPTS_VALUE ? 0 : Math.max(0, source.duration() / (double) AV_TIME_BASE);
@@ -205,7 +237,7 @@ final class FileSource implements StreamSource {
 			}
 
 			double bitRate = Math.max(source.bit_rate(), 500_000);
-			copy(source, target, packet, video, audio, startTime / (double) AV_TIME_BASE, Math.clamp(MAX_LEAD_BYTES * 8 / bitRate, 2, MAX_LEAD_SECONDS));
+			copy(source, target, packet, video, audio, subtitle, subtitleReader, startTime / (double) AV_TIME_BASE, Math.clamp(MAX_LEAD_BYTES * 8 / bitRate, 2, MAX_LEAD_SECONDS));
 			av_write_trailer(target);
 			avio_flush(outputIo);
 
@@ -214,6 +246,10 @@ final class FileSource implements StreamSource {
 			}
 		} finally {
 			av_packet_free(packet);
+
+			if (subtitleReader != null) {
+				subtitleReader.close();
+			}
 
 			if (opened) {
 				avformat_close_input(source);
@@ -231,8 +267,8 @@ final class FileSource implements StreamSource {
 		}
 	}
 
-	private void copy(AVFormatContext source, AVFormatContext target, AVPacket packet, int video, int audio, double startTime, double lead)
-			throws IOException, InterruptedException {
+	private void copy(AVFormatContext source, AVFormatContext target, AVPacket packet, int video, int audio, int subtitle,
+			SubtitleReader subtitleReader, double startTime, double lead) throws IOException, InterruptedException {
 		AVRational videoIn = source.streams(video).time_base();
 		AVRational videoOut = target.streams(0).time_base();
 		AVRational audioIn = audio < 0 ? null : source.streams(audio).time_base();
@@ -243,6 +279,15 @@ final class FileSource implements StreamSource {
 		int result;
 
 		while ((result = av_read_frame(source, packet)) >= 0 && !closed) {
+			if (packet.stream_index() == subtitle) {
+				if (subtitleReader != null && !Double.isNaN(firstTime)) {
+					writeSubtitle(source.streams(subtitle), target, packet, subtitleReader, startTime, firstTime);
+				}
+
+				av_packet_unref(packet);
+				continue;
+			}
+
 			boolean isVideo = packet.stream_index() == video;
 
 			if (!isVideo && packet.stream_index() != audio) {
@@ -304,6 +349,38 @@ final class FileSource implements StreamSource {
 		}
 	}
 
+	private static void writeSubtitle(AVStream source, AVFormatContext target, AVPacket packet, SubtitleReader reader, double startTime,
+			double firstTime) {
+		if (packet.pts() == AV_NOPTS_VALUE) {
+			return;
+		}
+
+		double unit = av_q2d(source.time_base());
+		double time = packet.pts() * unit - startTime - firstTime;
+		SubtitleCue cue = reader.read(packet, (int) Math.clamp(Math.round(packet.duration() * unit * 1000), 0, 600_000));
+
+		if (cue == null || time < 0) {
+			return;
+		}
+
+		byte[] content = cue.encode();
+		int stream = target.nb_streams() - 1;
+		AVPacket output = av_packet_alloc();
+
+		if (av_new_packet(output, content.length) >= 0) {
+			output.data().put(content, 0, content.length);
+			// The same second of delay as the picture.
+			long timestamp = Math.round((time + 1) / av_q2d(target.streams(stream).time_base()));
+			output.pts(timestamp);
+			output.dts(timestamp);
+			output.stream_index(stream);
+			output.flags(AV_PKT_FLAG_KEY);
+			av_interleaved_write_frame(target, output);
+		}
+
+		av_packet_free(output);
+	}
+
 	/** Waits until playback reaches the given time, while keeping the session up to date. */
 	private void await(double firstTime, long startedAt, double time) throws InterruptedException {
 		while (!closed) {
@@ -335,6 +412,27 @@ final class FileSource implements StreamSource {
 		}
 
 		return -1;
+	}
+
+	private static List<Integer> findStreams(AVFormatContext context, int type, Predicate<AVStream> condition) {
+		List<Integer> result = new ArrayList<>();
+
+		for (int i = 0; i < context.nb_streams() && result.size() < 100; i++) {
+			if (context.streams(i).codecpar().codec_type() == type && condition.test(context.streams(i))) {
+				result.add(i);
+			}
+		}
+
+		return result;
+	}
+
+	private static Track track(AVStream stream) {
+		return new Track(tag(stream, "language"), tag(stream, "title"));
+	}
+
+	private static String tag(AVStream stream, String name) {
+		AVDictionaryEntry entry = av_dict_get(stream.metadata(), name, null, 0);
+		return entry == null || entry.isNull() ? "" : new String(entry.value().getStringBytes(), StandardCharsets.UTF_8).strip();
 	}
 
 	private static void addStream(AVFormatContext target, AVStream source) throws PlaylistException {

@@ -64,6 +64,31 @@ public record PlaylistSource(String url, String username, String password) {
 		return new Parsed(new PlaylistSource(uri.toString(), "", ""), join(words, 1));
 	}
 
+	/**
+	 * From separate fields. The username and password can be empty when the address contains them, or for an M3U playlist.
+	 */
+	public static PlaylistSource of(String address, String username, String password) throws PlaylistException {
+		String trimmed = address.strip();
+
+		if (trimmed.isEmpty()) {
+			throw new PlaylistException("The address is missing");
+		} else if (username.isBlank() && password.isBlank()) {
+			URI uri = parseUri(trimmed);
+
+			if ((uri.getPath() == null || uri.getPath().length() <= 1) && uri.getRawQuery() == null) {
+				throw new PlaylistException("The username and password are missing");
+			}
+
+			return parse(trimmed).source();
+		} else if (username.isBlank() || password.isBlank()) {
+			throw new PlaylistException(username.isBlank() ? "The username is missing" : "The password is missing");
+		}
+
+		URI uri = parseUri(trimmed);
+		String path = uri.getRawPath() == null ? "" : uri.getRawPath().replaceFirst("/(get|player_api)\\.php$", "").replaceFirst("/+$", "");
+		return new PlaylistSource(uri.getScheme() + "://" + uri.getRawAuthority() + path, username.strip(), password.strip());
+	}
+
 	private static URI parseUri(String text) throws PlaylistException {
 		String withScheme = text.contains("://") ? text : "http://" + text;
 

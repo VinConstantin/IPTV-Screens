@@ -1,6 +1,7 @@
 package io.github.vinconstantin.minecraftiptv.client;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
@@ -12,12 +13,22 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerCon
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 
 import io.github.vinconstantin.minecraftiptv.MinecraftIptv;
 import io.github.vinconstantin.minecraftiptv.client.gui.IptvOptionsScreen;
+import io.github.vinconstantin.minecraftiptv.client.gui.PlaylistScreen;
 import io.github.vinconstantin.minecraftiptv.client.gui.SearchScreen;
+import io.github.vinconstantin.minecraftiptv.client.media.StreamPlayer;
+import io.github.vinconstantin.minecraftiptv.menu.MenuView.Tab;
 import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
+import io.github.vinconstantin.minecraftiptv.playlist.PlaylistSource;
+import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.screen.ScreenArea;
 
 /** Plays with real screens: every click goes through the use key, aimed at the concrete. */
@@ -39,6 +50,11 @@ public class ScreenGameTest implements FabricClientGameTest {
 
 		try (FakeProvider provider = new FakeProvider()) {
 			this.provider = provider;
+
+			if ("dedicated".equals(System.getenv("IPTV_TEST_PART"))) {
+				testDedicatedServer();
+				return;
+			}
 
 			TestWorldSave save;
 
@@ -66,8 +82,18 @@ public class ScreenGameTest implements FabricClientGameTest {
 				testRemoval(world.getServer());
 			}
 
-			try (TestDedicatedServerContext server = context.worldBuilder().createServer();
-					TestDedicatedServerConnection connection = server.connect()) {
+			testDedicatedServer();
+			check(provider.refusedStreams.get() == 0, provider.refusedStreams.get() + " streams opened before the previous one was closed");
+		} catch (IOException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private void testDedicatedServer() {
+		try (TestDedicatedServerContext server = context.worldBuilder().createServer()) {
+			{
+				// Not closed by the test framework, since the player leaves by themselves.
+				TestDedicatedServerConnection connection = server.connect();
 				connection.waitForChunksRender();
 				server.runCommand("op @a");
 				buildWall(server);
@@ -75,11 +101,33 @@ public class ScreenGameTest implements FabricClientGameTest {
 				await("video on a dedicated server", 40, () -> screen() != null && screen().isShowingVideo());
 				check(screen().info().title().equals("Channel 7"), "wrong channel: " + screen().info().title());
 				screenshot("7-dedicated-server");
+
+				// Nobody is close enough: the provider must not be used for nothing.
+				server.runCommand("tp @a 0.5 " + (WALL_Y + 3) + " 400.5 180 0");
+				await("closed stream without players nearby", 20, () -> provider.activeStreams.get() == 0);
+				server.runCommand("tp @a 0.5 " + (WALL_Y + 3) + " 10.5 180 0");
+				await("video after coming back", 40, () -> screen() != null && screen().isShowingVideo());
+				command("iptv movie bars");
+				await("movie with sound", 40, () -> screen().isShowingVideo() && screen().info().title().startsWith("Bars")
+						&& (MinecraftIptvClient.screens().playedSamples() > 0 || !hasSoundCard()));
+				StreamPlayer player = screen().player();
+
+				// Like a player does it.
+				context.setScreen(() -> new PauseScreen(true));
+				context.waitTicks(2);
+				context.clickScreenButton("menu.disconnect");
+				check(player.isClosed(), "the player must stop at once");
+				await("closed stream on the empty server", 5, () -> provider.activeStreams.get() == 0);
+				long samples = player.playedSamples();
+				long until = System.nanoTime() + 2_000_000_000L;
+				await("2 seconds outside of the server", 4, () -> System.nanoTime() > until);
+				check(player.playedSamples() == samples, "the sound continues after leaving the server: " + (player.playedSamples() - samples));
 			}
 
-			check(provider.refusedStreams.get() == 0, provider.refusedStreams.get() + " streams opened before the previous one was closed");
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
+			try (TestDedicatedServerConnection connection = server.connect()) {
+				connection.waitForChunksRender();
+				await("movie after joining again", 40, () -> screen() != null && screen().isShowingVideo() && screen().info().title().startsWith("Bars"));
+			}
 		}
 	}
 
@@ -90,9 +138,16 @@ public class ScreenGameTest implements FabricClientGameTest {
 			buildWall(world.getServer());
 			command("iptv " + login);
 			await("menu", 60, () -> screen() != null && screen().menu() != null);
-			clickRow("Live TV");
-			context.waitTicks(20);
-			screenshot("real-menu");
+			for (Tab tab : List.of(Tab.LIVE, Tab.MOVIES, Tab.SERIES)) {
+				openTab(tab);
+				await("categories", 60, () -> !screen().menu().entries().isEmpty());
+				screenshot("real-menu-" + tab);
+				clickButton(box -> box.action() == ScreenAction.MENU_ENTRY && box.value() == 0);
+				await("pictures", 20, () -> screen().menu().canGoBack() && !screen().menu().entries().isEmpty());
+				context.waitTicks(100);
+				screenshot("real-items-" + tab);
+			}
+
 			int session = screen().info().session();
 
 			for (int i = 0; i < commands.length; i++) {
@@ -108,6 +163,27 @@ public class ScreenGameTest implements FabricClientGameTest {
 						screen().duration());
 				openControls();
 				screenshot("real-" + i);
+
+				if (screen().hasTrackChoice()) {
+					MediaTracks tracks = screen().tracks();
+					MinecraftIptv.LOGGER.info("[test] tracks {}", tracks);
+					openLanguages();
+					screenshot("real-languages-" + i);
+
+					for (int subtitle = 0; subtitle < Math.min(tracks.subtitles().size(), 3); subtitle++) {
+						int wanted = subtitle;
+						int before = screen().info().session();
+						openLanguages();
+						clickButton(box -> box.action() == ScreenAction.SET_SUBTITLES && box.value() == wanted);
+						await("subtitles " + tracks.subtitles().get(wanted), 60, () -> screen().info().session() != before && screen().isShowingVideo());
+						long limit = System.nanoTime() + 25_000_000_000L;
+						await("some text or 25 seconds", 30, () -> !screen().subtitles().isEmpty() || System.nanoTime() > limit);
+						MinecraftIptv.LOGGER.info("[test] visible subtitles: {}", screen().subtitles().size());
+						screenshot("real-subtitles-" + i + "-" + subtitle);
+					}
+
+					session = screen().info().session();
+				}
 			}
 		}
 	}
@@ -125,18 +201,35 @@ public class ScreenGameTest implements FabricClientGameTest {
 		command("iptv " + provider.url() + " " + FakeProvider.USER + " wrong");
 		context.waitTicks(40);
 		check(screen() == null, "wrong password must not create a screen");
-		command("iptv " + provider.url() + " " + FakeProvider.USER + " " + FakeProvider.PASSWORD);
+		context.runOnClient(client -> MinecraftIptvClient.config().setPlaylist(null));
+		// Without a default playlist, the command alone asks for one.
+		command("iptv");
+		await("playlist form", 5, () -> context.computeOnClient(client -> client.gui.screen() instanceof PlaylistScreen));
+		context.getInput().typeChars(provider.url() + "/get.php?username=" + FakeProvider.USER + "&password=" + FakeProvider.PASSWORD);
+		context.waitTicks(3);
+		context.clickScreenButton("minecraftiptv.playlist.test");
+		context.waitTicks(40);
+		context.takeScreenshot("0-playlist");
+		context.clickScreenButton("minecraftiptv.playlist.save_and_use");
 		await("menu", 20, () -> screen() != null && screen().menu() != null);
 		check(area().width() == 16 && area().height() == 9, "wrong size");
 		screenshot("1-home");
+		ClientConfig saved = ClientConfig.load();
+		check(new PlaylistSource(provider.url(), FakeProvider.USER, FakeProvider.PASSWORD).equals(saved.playlist()), "the default playlist must be saved");
 	}
 
 	private void testLive() {
-		clickRow("Live TV");
+		openTab(Tab.LIVE);
 		clickRow("News");
 		await("channels", 10, () -> hasRow("Channel 1"));
-		clickButton(box -> box.action() == ScreenAction.MENU_PAGE && box.value() == 1);
-		await("second page", 10, () -> hasRow("Channel 9"));
+		aim(0.5F, 0.5F);
+		int slot = context.computeOnClient(client -> client.player.getInventory().getSelectedSlot());
+		context.getInput().scroll(-1);
+		await("one line down", 10, () -> hasRow("Channel 13") && !hasRow("Channel 1"));
+		check(slot == context.computeOnClient(client -> client.player.getInventory().getSelectedSlot()), "the hotbar must not scroll");
+		clickButton(box -> box.action() == ScreenAction.MENU_SCROLL && box.value() > 0);
+		await("the end", 10, () -> hasRow("Channel 20"));
+		context.waitTicks(20);
 		screenshot("2-channels");
 		clickRow("Channel 9");
 		await("live video", 40, () -> screen().isShowingVideo());
@@ -154,19 +247,24 @@ public class ScreenGameTest implements FabricClientGameTest {
 	private void testMovie() {
 		command("iptv menu");
 		await("menu", 10, () -> screen().menu() != null);
-		clickRow("Movies");
+		openTab(Tab.MOVIES);
+		await("posters", 10, () -> hasRow("Bars, the Movie (2026)"));
+		context.waitTicks(30);
+		screenshot("2-movies");
 		clickRow("Bars, the Movie (2026)");
 		await("movie", 40, () -> screen().isShowingVideo() && screen().info().title().startsWith("Bars") && screen().duration() > 0);
 		check(Math.abs(screen().duration() - 90) <= 1, "wrong duration " + screen().duration());
 		check(screen().position() < 30, "must start at the beginning, not at " + screen().position());
 
 		openControls();
-		ScreenUi.Box track = button(box -> box.action() == ScreenAction.SEEK && box.width() > 100);
+		ScreenUi.Button track = button(box -> box.action() == ScreenAction.SEEK && box.width() > 100);
 		click(track, 0.6F);
 		await("jump", 40, () -> screen().isShowingVideo() && screen().position() >= 50 && screen().position() < 75);
 		openControls();
 		screenshot("4-movie");
 
+		testLanguages();
+		openControls();
 		clickButton(box -> box.action() == ScreenAction.SET_PLAYING);
 		await("pause", 10, () -> !screen().info().playing());
 		await("closed connection", 20, () -> provider.activeStreams.get() == 0);
@@ -181,15 +279,66 @@ public class ScreenGameTest implements FabricClientGameTest {
 		await("end of the movie", 40, () -> !screen().info().hasMedia() && screen().menu() != null);
 	}
 
+	private void testLanguages() {
+		check(screen().tracks().audios().size() == 2 && screen().tracks().subtitles().size() == 3, "wrong tracks " + screen().tracks());
+		check(screen().tracks().audio() == 0 && screen().tracks().subtitle() == -1, "wrong default tracks");
+		int position = screen().position();
+		selectTrack(ScreenAction.SET_AUDIO, 1);
+		check(Math.abs(screen().position() - position) < 12, "changing the language moved to " + screen().position() + " from " + position);
+		selectTrack(ScreenAction.SET_SUBTITLES, 0);
+		check(screen().tracks().audio() == 1, "the audio language must stay");
+		await("French subtitles", 15, () -> hasSubtitle("Sous-titre"));
+		// They come from the same second of the movie as the picture: number n is visible from 5n - 4.5 to 5n - 0.5.
+		String text = screen().subtitles().getFirst().cue().text();
+		int number = Integer.parseInt(text.split("\n")[0].replaceAll("\\D", ""));
+		check(Math.abs(screen().position() - (5 * number - 2.5)) < 5, text + " at " + screen().position());
+		screenshot("4-subtitles");
+		selectTrack(ScreenAction.SET_SUBTITLES, 2);
+		await("picture subtitles", 15, () -> !screen().subtitles().isEmpty() && screen().subtitleTexture() != null);
+		screenshot("4-subtitles-picture");
+		selectTrack(ScreenAction.SET_SUBTITLES, 1);
+		await("English subtitles", 15, () -> hasSubtitle("Subtitle"));
+	}
+
+	private boolean hasSubtitle(String start) {
+		return screen().subtitles().stream().anyMatch(subtitle -> subtitle.cue().text().startsWith(start));
+	}
+
+	private void selectTrack(ScreenAction action, int index) {
+		int session = screen().info().session();
+		openLanguages();
+		screenshot("4-languages");
+		clickButton(box -> box.action() == action && box.value() == index);
+		await(action + " " + index, 40, () -> screen().info().session() != session && screen().isShowingVideo()
+				&& (action == ScreenAction.SET_AUDIO ? screen().tracks().audio() : screen().tracks().subtitle()) == index);
+	}
+
+	private void openLanguages() {
+		if (!screen().showsTracks()) {
+			openControls();
+			String label = context.computeOnClient(client -> Component.translatable("minecraftiptv.menu.languages").getString());
+			clickButton(box -> box.label().equals(label));
+			check(screen().showsTracks(), "the languages must open");
+		}
+	}
+
+	private void openTab(Tab tab) {
+		clickButton(box -> box.action() == ScreenAction.MENU_TAB && box.value() == tab.ordinal());
+		await("tab " + tab, 15, () -> screen().menu() != null && screen().menu().tab() == tab);
+	}
+
 	private void testSeriesAndSearch() {
-		clickRow("TV Shows");
+		screenshot("5-home");
+		check(hasRow("Channel 10") && hasRow("Bars, the Movie (2026)"), "recently watched items must be on the home page");
+		openTab(Tab.SERIES);
 		clickRow("Test Show");
 		await("seasons", 10, () -> hasRow("Season 2"));
 		clickRow("Season 1");
 		clickRow("Test Show S01E01");
 		await("episode", 40, () -> screen().isShowingVideo() && screen().info().title().equals("Test Show S01E01"));
 		command("iptv seek 85");
-		await("next episode after the end", 40, () -> screen().info().title().equals("Test Show S01E02"));
+		await("next episode after the end", 40, () -> screen().info().title().equals("Test Show S01E02") && screen().isShowingVideo());
+		await("the same languages", 5, () -> screen().tracks().audio() == 1 && screen().tracks().subtitle() == 1);
 		command("iptv series test show s02e01");
 		await("episode by command", 40, () -> screen().info().title().equals("Test Show S02E01") && screen().isShowingVideo());
 
@@ -205,10 +354,55 @@ public class ScreenGameTest implements FabricClientGameTest {
 	}
 
 	private void testOptions() {
-		context.setScreen(() -> new IptvOptionsScreen(null));
-		context.waitTicks(5);
-		screenshot("6-options");
+		check(ClientScreens.distanceGain(16, 32, true) == 0.25F && ClientScreens.distanceGain(33, 32, true) == 0, "sound must fade");
+		check(ClientScreens.distanceGain(31, 32, false) == 1 && ClientScreens.distanceGain(33, 32, false) == 0, "sound must stay the same in its radius");
+		await("video behind the settings", 40, () -> screen().isShowingVideo() || screen().menu() != null);
+		command("iptv movie bars");
+		await("movie", 40, () -> screen().isShowingVideo());
+
+		// Typing both letters quickly is not the shortcut.
+		hold(3, InputConstants.KEY_T, InputConstants.KEY_V);
+		check(context.computeOnClient(client -> client.gui.screen() instanceof ChatScreen), "the chat must stay open");
 		context.setScreen(() -> null);
+		hold(12, InputConstants.KEY_T, InputConstants.KEY_V);
+		check(context.computeOnClient(client -> client.gui.screen() instanceof IptvOptionsScreen), "T + V must open the settings");
+		context.takeScreenshot("6-options-general");
+		context.clickScreenButton("minecraftiptv.options.tab.picture");
+		context.waitTicks(3);
+		context.takeScreenshot("6-options-picture");
+		context.clickScreenButton("minecraftiptv.options.tab.sound");
+		context.clickScreenButton("minecraftiptv.options.fade.false");
+		context.waitTicks(3);
+		context.takeScreenshot("6-options-sound");
+		check(!MinecraftIptvClient.config().fadeWithDistance, "the volume must be fixed");
+		context.clickScreenButton("minecraftiptv.options.fade.true");
+
+		// Another shortcut.
+		context.clickScreenButton("minecraftiptv.options.tab.general");
+		context.runOnClient(client -> client.gui.screen().children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+				.filter(button -> button.getMessage().getString().startsWith("Hold ")).findFirst().orElseThrow()
+				.onPress(new KeyEvent(InputConstants.KEY_RETURN, 0, 0, false)));
+		hold(2, InputConstants.KEY_J, InputConstants.KEY_K);
+		check(MinecraftIptvClient.config().settingsKeys.equals(List.of("key.keyboard.j", "key.keyboard.k")), "wrong shortcut " + MinecraftIptvClient.config().settingsKeys);
+		context.clickScreenButton("gui.done");
+		check(ClientConfig.load().settingsKeys.equals(List.of("key.keyboard.j", "key.keyboard.k")), "the shortcut must be saved");
+		hold(12, InputConstants.KEY_T, InputConstants.KEY_V);
+		check(context.computeOnClient(client -> client.gui.screen() instanceof ChatScreen), "the old shortcut must not work anymore");
+		context.setScreen(() -> null);
+		hold(12, InputConstants.KEY_J, InputConstants.KEY_K);
+		check(context.computeOnClient(client -> client.gui.screen() instanceof IptvOptionsScreen), "the new shortcut must work");
+		context.setScreen(() -> null);
+		context.runOnClient(client -> MinecraftIptvClient.config().settingsKeys = SettingsShortcut.DEFAULT);
+	}
+
+	private void hold(int ticks, int first, int second) {
+		context.getInput().holdKey(first);
+		context.waitTicks(2);
+		context.getInput().holdKey(second);
+		context.waitTicks(ticks);
+		context.getInput().releaseKey(second);
+		context.getInput().releaseKey(first);
+		context.waitTicks(2);
 	}
 
 	private void testRemoval(TestServerContext server) {
@@ -243,12 +437,12 @@ public class ScreenGameTest implements FabricClientGameTest {
 
 	private boolean hasRow(String label) {
 		ClientScreen screen = screen();
-		return screen.menu() != null && screen.menu().rows().stream().anyMatch(row -> row.label().getString().equals(label));
+		return screen.menu() != null && screen.menu().entries().stream().anyMatch(row -> row.label().getString().equals(label));
 	}
 
 	private void clickRow(String label) {
 		await("row " + label, 15, () -> hasRow(label));
-		clickButton(box -> box.action() == ScreenAction.MENU_ROW && box.text().getString().equals(label));
+		clickButton(box -> box.action() == ScreenAction.MENU_ENTRY && box.label().equals(label));
 	}
 
 	private void openControls() {
@@ -262,18 +456,18 @@ public class ScreenGameTest implements FabricClientGameTest {
 		return MinecraftIptvClient.screens().visible().iterator().next();
 	}
 
-	private ScreenUi.Box button(Predicate<ScreenUi.Box> predicate) {
-		return context.computeOnClient(client -> ScreenUi.of(screen0()).boxes().stream()
-				.filter(box -> box.isButton() && predicate.test(box)).findFirst()
+	private ScreenUi.Button button(Predicate<ScreenUi.Button> predicate) {
+		return context.computeOnClient(client -> ScreenUi.of(screen0(), null, -1, -1).buttons().stream()
+				.filter(predicate).findFirst()
 				.orElseThrow(() -> new AssertionError("button not found")));
 	}
 
-	private void clickButton(Predicate<ScreenUi.Box> predicate) {
+	private void clickButton(Predicate<ScreenUi.Button> predicate) {
 		click(button(predicate), 0.5F);
 	}
 
-	private void click(ScreenUi.Box box, float across) {
-		ScreenUi ui = context.computeOnClient(client -> ScreenUi.of(screen0()));
+	private void click(ScreenUi.Button box, float across) {
+		ScreenUi ui = context.computeOnClient(client -> ScreenUi.of(screen0(), null, -1, -1));
 		aim((box.x() + box.width() * across) / ui.width(), (box.y() + box.height() / 2) / ui.height());
 		use();
 	}

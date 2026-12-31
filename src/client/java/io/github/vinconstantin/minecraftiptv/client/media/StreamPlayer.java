@@ -4,8 +4,11 @@ import static org.bytedeco.ffmpeg.global.avcodec.*;
 import static org.bytedeco.ffmpeg.global.avformat.*;
 import static org.bytedeco.ffmpeg.global.avutil.*;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,6 +25,7 @@ import org.bytedeco.ffmpeg.avformat.AVFormatContext;
 import org.bytedeco.ffmpeg.avformat.AVIOContext;
 import org.bytedeco.ffmpeg.avformat.AVStream;
 import org.bytedeco.ffmpeg.avformat.Read_packet_Pointer_BytePointer_int;
+import org.bytedeco.ffmpeg.avutil.AVDictionaryEntry;
 import org.bytedeco.ffmpeg.avutil.AVFrame;
 import org.bytedeco.ffmpeg.avutil.AVRational;
 import org.bytedeco.javacpp.BytePointer;
@@ -29,6 +33,8 @@ import org.bytedeco.javacpp.Pointer;
 import org.bytedeco.javacpp.PointerPointer;
 
 import io.github.vinconstantin.minecraftiptv.MinecraftIptv;
+import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
+import io.github.vinconstantin.minecraftiptv.relay.SubtitleCue;
 
 /**
  * Plays one MPEG-TS stream: a demuxer thread feeds a video and an audio thread. Sound goes straight to the sound
@@ -60,8 +66,14 @@ public final class StreamPlayer implements AutoCloseable {
 	/** Whether the audio thread is responsible for the clock. */
 	private volatile boolean audioClock;
 	private volatile long playedSamples;
+	private final int wantedAudio;
+	private final SubtitleQueue subtitles = new SubtitleQueue();
+	private volatile List<MediaTracks.Track> audioTracks = List.of();
+	private volatile int selectedAudio = -1;
 
-	public StreamPlayer(int maxHeight, double bufferSeconds) {
+	/** @param audio number of the audio track, or -1 for the best one */
+	public StreamPlayer(int maxHeight, double bufferSeconds, int audio) {
+		this.wantedAudio = audio;
 		this.maxHeight = maxHeight;
 		this.bufferSeconds = bufferSeconds;
 		thread("demux", this::demux);
@@ -100,6 +112,25 @@ public final class StreamPlayer implements AutoCloseable {
 	/** True when this player stopped by itself, because the stream ended or cannot be decoded. */
 	public boolean hasEnded() {
 		return ended;
+	}
+
+	public boolean isClosed() {
+		return closed;
+	}
+
+	/** Empty until the stream was analyzed. */
+	public List<MediaTracks.Track> audioTracks() {
+		return audioTracks;
+	}
+
+	public int selectedAudio() {
+		return selectedAudio;
+	}
+
+	/** What to show over the current picture. */
+	public List<Subtitle> subtitles() {
+		double now = clock.now();
+		return Double.isNaN(now) ? List.of() : subtitles.at(now);
 	}
 
 	/** Number of audio samples sent to the sound card so far. */
@@ -159,7 +190,8 @@ public final class StreamPlayer implements AutoCloseable {
 			}
 
 			int videoIndex = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, (PointerPointer<?>) null, 0);
-			int audioIndex = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, videoIndex, (PointerPointer<?>) null, 0);
+			int audioIndex = findAudio(format, videoIndex);
+			int subtitleIndex = findSubtitles(format);
 			AVCodecContext videoCodec = videoIndex < 0 ? null : openCodec(format.streams(videoIndex));
 			AVCodecContext audioCodec = audioIndex < 0 ? null : openCodec(format.streams(audioIndex));
 
@@ -192,6 +224,8 @@ public final class StreamPlayer implements AutoCloseable {
 					video.add(packet);
 				} else if (packet.stream_index() == audioIndex && audio != null) {
 					audio.add(packet);
+				} else if (packet.stream_index() == subtitleIndex && packet.pts() != AV_NOPTS_VALUE) {
+					readSubtitle(packet, packet.pts() * av_q2d(format.streams(subtitleIndex).time_base()));
 				}
 
 				av_packet_unref(packet);
@@ -219,6 +253,47 @@ public final class StreamPlayer implements AutoCloseable {
 			av_free(io.buffer());
 			avio_context_free(io);
 			reader.close();
+		}
+	}
+
+	private int findAudio(AVFormatContext format, int videoIndex) {
+		int best = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, videoIndex, (PointerPointer<?>) null, 0);
+		List<Integer> streams = new ArrayList<>();
+		List<MediaTracks.Track> tracks = new ArrayList<>();
+
+		for (int i = 0; i < format.nb_streams(); i++) {
+			if (format.streams(i).codecpar().codec_type() == AVMEDIA_TYPE_AUDIO) {
+				AVDictionaryEntry language = av_dict_get(format.streams(i).metadata(), "language", null, 0);
+				streams.add(i);
+				tracks.add(new MediaTracks.Track(language == null || language.isNull() ? "" : language.value().getString(), ""));
+			}
+		}
+
+		int chosen = wantedAudio >= 0 && wantedAudio < streams.size() ? streams.get(wantedAudio) : best;
+		selectedAudio = streams.indexOf(chosen);
+		audioTracks = List.copyOf(tracks);
+		return chosen;
+	}
+
+	/** The data stream that the server adds next to a movie. */
+	private static int findSubtitles(AVFormatContext format) {
+		for (int i = 0; i < format.nb_streams(); i++) {
+			if (format.streams(i).codecpar().codec_id() == AV_CODEC_ID_SMPTE_KLV) {
+				return i;
+			}
+		}
+
+		return -1;
+	}
+
+	private void readSubtitle(AVPacket packet, double time) {
+		byte[] content = new byte[packet.size()];
+		packet.data().get(content, 0, content.length);
+
+		try {
+			subtitles.add(time, SubtitleCue.decode(content));
+		} catch (IOException e) {
+			// Channels can carry something else in such a stream.
 		}
 	}
 

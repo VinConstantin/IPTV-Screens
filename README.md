@@ -1,12 +1,13 @@
-# Minecraft IPTV
+# IPTV Screens
 
 A Fabric mod to watch the live TV, movies and TV shows of your own IPTV playlist on black concrete screens, together with the other players.
 
 - **Any size**: build a wall of black concrete, from 1x1 to 64x64 blocks.
-- **On-screen menu**: right-click the screen, from up to 64 blocks away, to browse and search. Everybody in front of the screen sees the same menu.
+- **On-screen menu**: right-click the screen, from up to 64 blocks away, to browse posters and channel logos, search, or continue what you were watching. Everybody in front of the screen sees the same menu.
 - **Movies and episodes**: pause, jump, resume where you stopped, next episode starts by itself.
+- **Languages and subtitles**: choose them while watching a movie or an episode. The next episodes keep your choice.
 - **Multiplayer**: the Minecraft server opens *one* connection to the IPTV provider and shares it with the players near the screen, so an account limited to one connection is enough for everybody.
-- **Directional sound** that fades with distance.
+- **Directional sound** that fades with distance, or keeps the same volume in a fixed radius.
 - **Nothing else to install**: FFmpeg is included for Windows, Linux (x64, ARM64) and macOS.
 
 ## Requirements
@@ -32,9 +33,10 @@ Put the same jar in the `mods` folder of **the server and every player**. In sin
    ```
 
    For example: `/iptv http://example.com:8080 myname mypassword`
+   Or just `/iptv` to use your **default playlist**. The first time, it asks for it; you can change it in the settings.
 3. Right-click the screen and choose something. The optional title starts something directly: a channel name, `movie:Some Movie` or `series:Some Show S01E02`.
 
-While something is playing, right-click to show the controls. Hold sneak to use the item in your hand instead, for example to place a block on the screen. Breaking a block of the screen removes it.
+While something is playing, right-click to show the controls, including the audio language and the subtitles. In the menu, the mouse wheel scrolls. Hold sneak to use the item in your hand instead, for example to place a block on the screen. Breaking a block of the screen removes it.
 
 ### Commands
 
@@ -42,6 +44,7 @@ All of them act on the screen you are looking at.
 
 | Command | |
 |---|---|
+| `/iptv` | Set up the screen with your default playlist, or open its menu |
 | `/iptv channel <name>` | Watch a channel |
 | `/iptv movie <name>` | Watch a movie |
 | `/iptv series <name> [S01E02]` | Watch an episode, the first one by default |
@@ -55,7 +58,7 @@ All of them act on the screen you are looking at.
 
 ## Settings
 
-**Each player** has their own settings, in Mod Menu or with the `K` key: volume, hearing distance, directional sound, mute in background, quality, picture fit, brightness, video distance, number of screens at once and buffer.
+**Each player** has their own settings, in Mod Menu or by holding `T` + `V` for half a second (you can choose other keys): default playlist, volume, hearing distance, fade with distance, directional sound, mute in background, quality, picture fit, brightness, subtitle size, video distance, number of screens at once and buffer.
 
 **The server** reads `config/minecraftiptv-server.json` when it starts:
 
@@ -71,9 +74,14 @@ Permission mods can use the nodes `minecraftiptv:setup` and `minecraftiptv:use` 
 ## Good to know
 
 - The account is saved **unencrypted** in the world folder, in the saved data of each dimension. It is never sent to the players, but do not share a world that contains it.
+- Your default playlist is also saved **unencrypted**, in `config/minecraftiptv-client.json` on your computer. It is sent to the Minecraft server when you type `/iptv`, so only do that on servers you trust.
+- The language and the subtitles are the same for everybody in front of the screen, except the language of live channels, which each player chooses.
+- When nobody is close to a screen, or on the server, its stream is closed. Movies and episodes continue from the same position when somebody comes back.
 - The server sends the video to each viewer: expect 3 to 8 Mbit/s per player for HD.
 - One account usually allows one stream at a time, so two screens with different channels need an account with two connections. Two screens on the same channel share one.
-- Live channels must be MPEG-TS or unencrypted HLS. Movies can be MKV, MP4, AVI... with H.264, H.265 or MPEG video. AV1 and VP9 movies, and subtitles, are not supported.
+- Live channels must be MPEG-TS or unencrypted HLS. Movies can be MKV, MP4, AVI... with H.264, H.265 or MPEG video. AV1 and VP9 movies are not supported.
+- Text (SRT, ASS...) and picture (PGS, DVD) subtitles inside movies and episodes work. Those of live channels do not.
+- Version 1.1 cannot talk to version 1.0: update the server and every player together.
 - Only use playlists you have the right to watch and to show to others.
 
 ## Building

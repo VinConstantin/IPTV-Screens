@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"id": "minecraftiptv",
 	"version": "${version}",
-	"name": "Minecraft IPTV",
+	"name": "IPTV Screens",
 	"description": "Watch the live TV, movies and shows of your own IPTV playlist together, on black concrete screens.",
 	"authors": [
 		"VinConstantin"
@@ -13,6 +13,7 @@
 		"issues": "https://github.com/VinConstantin/MinecraftIPTV/issues"
 	},
 	"license": "MIT",
+	"icon": "assets/minecraftiptv/icon.png",
 	"environment": "*",
 	"entrypoints": {
 		"main": [

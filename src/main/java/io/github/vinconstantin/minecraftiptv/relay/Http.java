@@ -105,7 +105,7 @@ public final class Http {
 				}
 
 				if (status != HttpURLConnection.HTTP_OK && !(rangeStart >= 0 && status == HttpURLConnection.HTTP_PARTIAL)) {
-					throw new PlaylistException("The IPTV server answered HTTP " + status);
+					throw new PlaylistException("The IPTV server answered HTTP " + status, status);
 				}
 
 				Response response = new Response(connection, connection.getInputStream(), uri.toString());

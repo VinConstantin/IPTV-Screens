@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 /** Reads M3U playlists, telling channels, movies and episodes apart by their URL and name. */
 final class M3uParser {
 	private static final Pattern GROUP = Pattern.compile("group-title=\"([^\"]*)\"");
+	private static final Pattern LOGO = Pattern.compile("tvg-logo=\"(https?://[^\"]*)\"", Pattern.CASE_INSENSITIVE);
 	private static final Pattern EPISODE = Pattern.compile("^(.*?)[\\s._-]*\\bS(\\d{1,3})\\s*[._-]?\\s*E(\\d{1,4})\\b.*", Pattern.CASE_INSENSITIVE);
 	private static final Pattern VIDEO_FILE = Pattern.compile(".*\\.(mkv|mp4|m4v|avi|mov|mpg|mpeg|wmv|flv|webm)$");
 	private static final int MAX_ITEMS = 500_000;
@@ -40,6 +41,7 @@ final class M3uParser {
 		URI base = URI.create(playlistUrl);
 		String name = "";
 		String category = "";
+		String logo = "";
 		String line;
 
 		while ((line = reader.readLine()) != null && count < MAX_ITEMS) {
@@ -51,11 +53,13 @@ final class M3uParser {
 
 			if (line.startsWith("#EXT-X-")) {
 				// Not a channel list but an HLS stream: the URL itself is the only channel.
-				return new Result(List.of(new MediaItem(MediaKind.LIVE, "1", "Live", "", "", playlistUrl)), List.of(), List.of(), Map.of());
+				return new Result(List.of(new MediaItem(MediaKind.LIVE, "1", "Live", "", "", playlistUrl, "")), List.of(), List.of(), Map.of());
 			} else if (line.startsWith("#EXTINF:")) {
 				name = nameOf(line);
 				Matcher group = GROUP.matcher(line);
 				category = group.find() ? group.group(1).strip() : "";
+				Matcher image = LOGO.matcher(line);
+				logo = image.find() ? image.group(1).strip() : "";
 			} else if (line.startsWith("#EXTGRP:")) {
 				category = line.substring("#EXTGRP:".length()).strip();
 			} else if (!line.isEmpty() && !line.startsWith("#")) {
@@ -63,7 +67,7 @@ final class M3uParser {
 					URI url = base.resolve(line);
 
 					if ("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme())) {
-						add(name, category, url);
+						add(name, category, url, logo);
 					}
 				} catch (IllegalArgumentException e) {
 					// Skip entries whose URL is malformed.
@@ -71,6 +75,7 @@ final class M3uParser {
 
 				name = "";
 				category = "";
+				logo = "";
 			}
 		}
 
@@ -80,30 +85,30 @@ final class M3uParser {
 		return new Result(live, movies, List.copyOf(series.values()), allSeasons);
 	}
 
-	private void add(String givenName, String category, URI uri) {
+	private void add(String givenName, String category, URI uri, String logo) {
 		String id = Integer.toString(++count);
 		String name = givenName.isEmpty() ? "#" + id : givenName;
 		String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
 		String url = uri.toString();
 
 		if (!path.contains("/movie/") && !path.contains("/series/") && !VIDEO_FILE.matcher(path).matches()) {
-			live.add(new MediaItem(MediaKind.LIVE, id, name, category, "", url));
+			live.add(new MediaItem(MediaKind.LIVE, id, name, category, "", url, logo));
 			return;
 		}
 
 		Matcher episode = EPISODE.matcher(name);
 
 		if (path.contains("/movie/") || !episode.matches() || episode.group(1).isBlank()) {
-			movies.add(new MediaItem(MediaKind.MOVIE, id, name, category, "", url));
+			movies.add(new MediaItem(MediaKind.MOVIE, id, name, category, "", url, logo));
 			return;
 		}
 
 		String show = episode.group(1).strip();
 		String showId = Search.fold(show).replaceAll("\\s+", "_");
-		series.putIfAbsent(showId, new MediaItem(MediaKind.SERIES, showId, show, category, "", ""));
+		series.putIfAbsent(showId, new MediaItem(MediaKind.SERIES, showId, show, category, "", "", logo));
 		seasons.computeIfAbsent(showId, key -> new TreeMap<>())
 				.computeIfAbsent(Integer.parseInt(episode.group(2)), key -> new ArrayList<>())
-				.add(new MediaItem(MediaKind.EPISODE, id, name, show, showId, url));
+				.add(new MediaItem(MediaKind.EPISODE, id, name, show, showId, url, logo));
 	}
 
 	/** The name follows the first comma that is not inside a quoted attribute. */

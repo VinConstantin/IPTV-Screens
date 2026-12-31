@@ -2,8 +2,10 @@ package io.github.vinconstantin.minecraftiptv.client.gui;
 
 import java.util.function.Consumer;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.CommonComponents;
@@ -19,7 +21,7 @@ public class SearchScreen extends Screen {
 	private EditBox input;
 
 	public SearchScreen(Consumer<String> onSearch) {
-		super(Component.translatable("minecraftiptv.menu.search"));
+		super(Component.translatable("minecraftiptv.menu.search_title"));
 		this.onSearch = onSearch;
 	}
 
@@ -30,10 +32,11 @@ public class SearchScreen extends Screen {
 		int top = height / 2 - 24;
 		input = new EditBox(font, left, top, WIDTH, 20, title);
 		input.setMaxLength(Payloads.MAX_TEXT);
-		input.setHint(title);
+		input.setHint(Component.translatable("minecraftiptv.menu.search_hint").withStyle(ChatFormatting.DARK_GRAY));
 		input.setValue(previous);
 		addRenderableWidget(input);
-		addRenderableWidget(Button.builder(title, button -> submit()).bounds(left, top + 28, WIDTH / 2 - 2, 20).build());
+		addRenderableWidget(new StringWidget(left, top - 18, WIDTH, 9, title, font));
+		addRenderableWidget(Button.builder(Component.translatable("minecraftiptv.menu.search"), button -> submit()).bounds(left, top + 28, WIDTH / 2 - 2, 20).build());
 		addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, button -> onClose()).bounds(left + WIDTH / 2 + 2, top + 28, WIDTH / 2 - 2, 20).build());
 	}
 

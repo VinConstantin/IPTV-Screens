@@ -1,5 +1,9 @@
 package io.github.vinconstantin.minecraftiptv.client;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -7,6 +11,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.imageio.ImageIO;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -27,6 +33,7 @@ final class FakeProvider implements AutoCloseable {
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 		server.createContext("/player_api.php", this::api);
+		server.createContext("/art/", FakeProvider::art);
 		server.createContext("/live/", exchange -> stream(exchange, true));
 		server.createContext("/movie/", exchange -> stream(exchange, false));
 		server.createContext("/series/", exchange -> stream(exchange, false));
@@ -43,19 +50,40 @@ final class FakeProvider implements AutoCloseable {
 		}
 	}
 
+	/** A colored picture: /art/<width>x<height>/<color>.png */
+	private static void art(HttpExchange exchange) throws IOException {
+		String[] path = exchange.getRequestURI().getPath().split("[/x.]");
+		BufferedImage image = new BufferedImage(Integer.parseInt(path[2]), Integer.parseInt(path[3]), BufferedImage.TYPE_INT_RGB);
+		Graphics2D graphics = image.createGraphics();
+		graphics.setColor(Color.getHSBColor(Integer.parseInt(path[4]) / 30F, 0.7F, 0.8F));
+		graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
+		graphics.setColor(Color.WHITE);
+		graphics.fillOval(image.getWidth() / 4, image.getHeight() / 4, image.getWidth() / 2, image.getHeight() / 2);
+		graphics.dispose();
+		ByteArrayOutputStream file = new ByteArrayOutputStream();
+		ImageIO.write(image, "png", file);
+		exchange.sendResponseHeaders(200, file.size());
+		exchange.getResponseBody().write(file.toByteArray());
+		exchange.close();
+	}
+
 	private void api(HttpExchange exchange) throws IOException {
 		String query = exchange.getRequestURI().getQuery();
 		String answer;
+		String art = url() + "/art/";
 
 		if (!query.contains("username=" + USER + "&password=" + PASSWORD)) {
-			answer = "{\"user_info\":{\"auth\":0}}";
+			// What some real providers do.
+			exchange.sendResponseHeaders(404, -1);
+			exchange.close();
+			return;
 		} else if (query.contains("get_live_categories")) {
 			answer = "[{\"category_id\":\"1\",\"category_name\":\"News\"},{\"category_id\":\"2\",\"category_name\":\"Sports\"}]";
 		} else if (query.contains("get_live_streams")) {
 			StringBuilder channels = new StringBuilder("[");
 
 			for (int i = 1; i <= 30; i++) {
-				channels.append(i == 1 ? "" : ",").append("{\"name\":\"Channel ").append(i).append("\",\"stream_id\":").append(i)
+				channels.append(i == 1 ? "" : ",").append("{\"name\":\"Channel ").append(i).append("\",\"stream_icon\":\"").append(art).append("300x200/").append(i).append(".png\",\"stream_id\":").append(i)
 						.append(",\"category_id\":\"").append(i <= 20 ? 1 : 2).append("\"}");
 			}
 
@@ -63,7 +91,15 @@ final class FakeProvider implements AutoCloseable {
 		} else if (query.contains("get_vod_categories")) {
 			answer = "[{\"category_id\":\"5\",\"category_name\":\"Films\"}]";
 		} else if (query.contains("get_vod_streams")) {
-			answer = "[{\"name\":\"Bars, the Movie (2026)\",\"stream_id\":100,\"category_id\":\"5\",\"container_extension\":\"mkv\"}]";
+			StringBuilder movies = new StringBuilder("[{\"name\":\"Bars, the Movie (2026)\",\"stream_id\":100,\"category_id\":\"5\",\"container_extension\":\"mkv\",\"stream_icon\":\"" + art + "400x600/4.png\"}");
+
+			for (int i = 1; i <= 39; i++) {
+				movies.append(",{\"name\":\"A Film With Quite a Long Name, Part ").append(i).append("\",\"stream_id\":").append(100 + i)
+						.append(",\"category_id\":\"5\",\"container_extension\":\"mkv\",\"stream_icon\":\"").append(art).append("400x600/").append(i % 30)
+						.append(".png\"}");
+			}
+
+			answer = movies.append("]").toString();
 		} else if (query.contains("get_series_info")) {
 			answer = "{\"info\":{\"name\":\"Test Show\"},\"episodes\":{\"1\":["
 					+ "{\"id\":\"201\",\"episode_num\":1,\"title\":\"Test Show S01E01\",\"container_extension\":\"mkv\",\"season\":1},"
@@ -72,7 +108,7 @@ final class FakeProvider implements AutoCloseable {
 		} else if (query.contains("get_series_categories")) {
 			answer = "[]";
 		} else if (query.contains("get_series")) {
-			answer = "[{\"name\":\"Test Show\",\"series_id\":9,\"category_id\":\"7\"}]";
+			answer = "[{\"name\":\"Test Show\",\"series_id\":9,\"category_id\":\"7\",\"cover\":\"" + art + "400x600/20.png\"}]";
 		} else {
 			answer = "{\"user_info\":{\"auth\":1,\"status\":\"Active\",\"max_connections\":\"1\"}}";
 		}

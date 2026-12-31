@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -22,14 +23,18 @@ import net.minecraft.world.level.block.Blocks;
 
 import io.github.vinconstantin.minecraftiptv.ScreenAccess;
 import io.github.vinconstantin.minecraftiptv.ServerConfig;
+import io.github.vinconstantin.minecraftiptv.menu.MenuView;
+import io.github.vinconstantin.minecraftiptv.menu.Thumbnails;
 import io.github.vinconstantin.minecraftiptv.menu.TvMenu;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
 import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
+import io.github.vinconstantin.minecraftiptv.playlist.Catalog;
 import io.github.vinconstantin.minecraftiptv.playlist.CatalogLoader;
 import io.github.vinconstantin.minecraftiptv.playlist.MediaItem;
 import io.github.vinconstantin.minecraftiptv.playlist.MediaKind;
 import io.github.vinconstantin.minecraftiptv.playlist.PlaylistSource;
 import io.github.vinconstantin.minecraftiptv.relay.FileSession;
+import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.relay.StreamRelay;
 import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
 
@@ -69,11 +74,16 @@ public final class ScreenManager implements AutoCloseable {
 	private final MinecraftServer server;
 	private final ServerConfig config;
 	private final CatalogLoader catalogs = new CatalogLoader();
+	private final Thumbnails thumbnails = new Thumbnails();
 	private final Map<RelayKey, StreamRelay> relays = new HashMap<>();
 	/** Relays that were told to close, but may still be connected. */
 	private final List<Closing> closing = new ArrayList<>();
 	/** Progress of the movies and episodes that are being relayed, by screen. */
 	private final Map<UUID, FileSession> files = new HashMap<>();
+	/** Languages of the current movie or episode, also kept during a pause. */
+	private final Map<UUID, MediaTracks> tracks = new HashMap<>();
+	/** The last languages each viewer was told about. */
+	private final Map<ViewerKey, MediaTracks> sentTracks = new HashMap<>();
 	private final Map<UUID, OpenMenu> menus = new HashMap<>();
 	private final Map<ViewerKey, Watching> viewers = new HashMap<>();
 	private final Map<UUID, Integer> sessions = new HashMap<>();
@@ -128,15 +138,21 @@ public final class ScreenManager implements AutoCloseable {
 		closeFile(id);
 		sessions.remove(id);
 		menus.remove(id);
+		tracks.remove(id);
 	}
 
 	/** Starts a channel, a movie or an episode from the beginning. */
 	public void play(ServerLevel level, UUID id, MediaItem media) {
-		TvScreen screen = ScreenStorage.of(level).get(id);
+		play(level, id, media, 0);
+	}
+
+	private void play(ServerLevel level, UUID id, MediaItem media, double position) {
+		TvScreen screen = current(level, id);
 
 		if (screen != null) {
 			menus.remove(id);
-			put(level, screen.withMedia(Optional.of(media)));
+			tracks.remove(id);
+			put(level, screen.withMedia(Optional.of(media), position));
 			sendMenu(level, id);
 		}
 	}
@@ -160,13 +176,35 @@ public final class ScreenManager implements AutoCloseable {
 		}
 	}
 
+	/** Changes the language of a movie or an episode, which continues from where it was. */
+	private void selectTrack(ServerLevel level, UUID id, boolean subtitles, int index) {
+		TvScreen screen = current(level, id);
+		MediaTracks available = tracks.get(id);
+
+		if (screen == null || available == null) {
+			return;
+		}
+
+		List<MediaTracks.Track> list = subtitles ? available.subtitles() : available.audios();
+
+		if (index == (subtitles ? available.subtitle() : available.audio()) || index >= list.size() || index < 0 && !subtitles) {
+			return;
+		}
+
+		Optional<MediaTracks.Choice> choice = index < 0 ? Optional.empty() : Optional.of(MediaTracks.Choice.of(list, index));
+		tracks.put(id, new MediaTracks(available.audios(), available.subtitles(), subtitles ? available.audio() : index,
+				subtitles ? Math.max(-1, index) : available.subtitle()));
+		put(level, subtitles ? screen.withTracks(screen.audio(), choice) : screen.withTracks(choice, screen.subtitles()));
+	}
+
 	/** Back to the menu, with nothing selected. */
 	public void stop(ServerLevel level, UUID id) {
-		TvScreen screen = ScreenStorage.of(level).get(id);
+		TvScreen screen = current(level, id);
 
 		if (screen != null) {
 			menus.remove(id);
-			put(level, screen.withMedia(Optional.empty()));
+			tracks.remove(id);
+			put(level, screen.withMedia(Optional.empty(), 0));
 		}
 	}
 
@@ -211,6 +249,13 @@ public final class ScreenManager implements AutoCloseable {
 		}
 
 		TvScreen screen = ScreenStorage.of(level).get(id);
+		files.remove(id);
+
+		if (screen != null) {
+			// Watching it again starts from the beginning.
+			screen = screen.withPosition(0);
+			ScreenStorage.of(level).put(screen);
+		}
 
 		if (screen != null && screen.media().isPresent() && screen.media().get().kind() == MediaKind.EPISODE) {
 			step(level, id, 1, found -> {
@@ -236,8 +281,27 @@ public final class ScreenManager implements AutoCloseable {
 
 	private OpenMenu menu(ServerLevel level, TvScreen screen) {
 		UUID id = screen.id();
-		return menus.computeIfAbsent(id, key -> new OpenMenu(new TvMenu(server, () -> catalogs.load(screen.source()),
-				media -> play(level, id, media), () -> sendMenu(level, id))));
+		return menus.computeIfAbsent(id, key -> new OpenMenu(new TvMenu(server, thumbnails::numberOf, new TvMenu.Host() {
+			@Override
+			public TvScreen screen() {
+				return current(level, id);
+			}
+
+			@Override
+			public CompletableFuture<Catalog> catalog() {
+				return catalogs.load(screen.source());
+			}
+
+			@Override
+			public void play(MediaItem media, double position) {
+				ScreenManager.this.play(level, id, media, position);
+			}
+
+			@Override
+			public void changed() {
+				sendMenu(level, id);
+			}
+		})));
 	}
 
 	private void closeMenu(ServerLevel level, UUID id) {
@@ -291,9 +355,11 @@ public final class ScreenManager implements AutoCloseable {
 			case SET_PLAYING -> setPlaying(level, id, payload.value() != 0);
 			case SEEK -> seek(level, id, payload.value());
 			case STEP -> step(level, id, payload.value() < 0 ? -1 : 1, found -> { });
-			case MENU_ROW -> {
+			case SET_AUDIO -> selectTrack(level, id, false, payload.value());
+			case SET_SUBTITLES -> selectTrack(level, id, true, payload.value());
+			case MENU_ENTRY -> {
 				if (open != null) {
-					open.menu.clickRow(payload.revision(), payload.value());
+					open.menu.click(payload.revision(), payload.value());
 				}
 			}
 			case MENU_BACK -> {
@@ -301,9 +367,14 @@ public final class ScreenManager implements AutoCloseable {
 					open.menu.back();
 				}
 			}
-			case MENU_PAGE -> {
+			case MENU_TAB -> {
 				if (open != null) {
-					open.menu.turnPage(payload.value() < 0 ? -1 : 1);
+					open.menu.openTab(MenuView.Tab.values()[Math.floorMod(payload.value(), MenuView.Tab.values().length)]);
+				}
+			}
+			case MENU_SCROLL -> {
+				if (open != null) {
+					open.menu.scroll(payload.value());
 				}
 			}
 			case MENU_SEARCH -> {
@@ -312,6 +383,14 @@ public final class ScreenManager implements AutoCloseable {
 				}
 			}
 		}
+	}
+
+	public void onImageRequest(ServerPlayer player, Payloads.ImageRequest payload) {
+		thumbnails.get(payload.image()).thenAcceptAsync(data -> {
+			if (!player.hasDisconnected()) {
+				ServerPlayNetworking.send(player, new Payloads.Image(payload.image(), data));
+			}
+		}, server);
 	}
 
 	// ---- Synchronization ----
@@ -372,6 +451,7 @@ public final class ScreenManager implements AutoCloseable {
 			return;
 		}
 
+		sentTracks.remove(key);
 		StreamRelay relay = relay(level, screen, screen.media().orElseThrow());
 		viewers.put(key, new Watching(session, level.dimension(), relay));
 		StreamRelay.Viewer viewer = new StreamRelay.Viewer() {
@@ -422,7 +502,7 @@ public final class ScreenManager implements AutoCloseable {
 		if (media.isLive()) {
 			relay = StreamRelay.live(media.url(), media.name());
 		} else {
-			FileSession file = new FileSession(screen.position());
+			FileSession file = new FileSession(screen.position(), screen.audio(), screen.subtitles());
 			files.put(screen.id(), file);
 			relay = StreamRelay.file(media.url(), media.name(), file, () -> server.execute(() -> onFileEnded(level, screen.id(), file)));
 		}
@@ -482,6 +562,9 @@ public final class ScreenManager implements AutoCloseable {
 	public void onDisconnect(ServerPlayer player) {
 		syncedDimensions.remove(player.getUUID());
 		stopViewers(key -> key.player.equals(player.getUUID()));
+		sentTracks.keySet().removeIf(key -> key.player.equals(player.getUUID()));
+		// Do not wait for a tick: an empty server can stop ticking.
+		closeRelays((key, relay) -> !relay.hasViewers());
 	}
 
 	private void stopViewers(UUID screen) {
@@ -572,6 +655,12 @@ public final class ScreenManager implements AutoCloseable {
 
 			if (file != null && player != null) {
 				ServerPlayNetworking.send(player, new Payloads.Progress(key.screen, (int) file.position(), (int) file.duration()));
+				MediaTracks available = file.tracks();
+
+				if (available != MediaTracks.NONE && sentTracks.put(key, available) != available) {
+					tracks.put(key.screen, available);
+					ServerPlayNetworking.send(player, new Payloads.Tracks(key.screen, available));
+				}
 			}
 		}
 

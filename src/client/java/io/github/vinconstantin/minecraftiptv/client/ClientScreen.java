@@ -1,15 +1,19 @@
 package io.github.vinconstantin.minecraftiptv.client;
 
+import java.util.List;
+
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.network.chat.Component;
 
 import io.github.vinconstantin.minecraftiptv.client.media.StreamPlayer;
+import io.github.vinconstantin.minecraftiptv.client.media.Subtitle;
 import io.github.vinconstantin.minecraftiptv.client.media.VideoFrame;
 import io.github.vinconstantin.minecraftiptv.media.Natives;
 import io.github.vinconstantin.minecraftiptv.menu.MenuView;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
 import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
 import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
+import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
 
 /** A screen as seen by this client. Render thread only. */
@@ -32,6 +36,15 @@ final class ClientScreen {
 	private int duration;
 	private boolean controlsOpen;
 	private long controlsUsedAt;
+
+	private MediaTracks tracks = MediaTracks.NONE;
+	private boolean tracksOpen;
+	private int trackScroll;
+	/** Audio track of a channel chosen by this player, or -1 for the usual one. */
+	private int liveAudio = -1;
+	private List<Subtitle> subtitles = List.of();
+	private VideoFrame subtitlePicture;
+	private ScreenTexture subtitleTexture;
 
 	ClientScreen(ScreenInfo info) {
 		this.info = info;
@@ -64,6 +77,7 @@ final class ClientScreen {
 	}
 
 	void setMenu(MenuView menu) {
+		tracksOpen &= menu == null;
 		this.menu = menu;
 	}
 
@@ -96,12 +110,92 @@ final class ClientScreen {
 		controlsOpen = false;
 	}
 
+	// ---- Languages ----
+
+	void setTracks(MediaTracks tracks) {
+		this.tracks = tracks;
+	}
+
+	/** Channels contain all their languages, while the server only sends the chosen ones of a file. */
+	MediaTracks tracks() {
+		if (info.live() && player != null && !player.audioTracks().isEmpty()) {
+			tracks = new MediaTracks(player.audioTracks(), List.of(), player.selectedAudio(), -1);
+		}
+
+		return tracks;
+	}
+
+	boolean hasTrackChoice() {
+		return tracks().audios().size() > 1 || !tracks().subtitles().isEmpty();
+	}
+
+	boolean showsTracks() {
+		return tracksOpen && menu == null && info.hasMedia();
+	}
+
+	void openTracks() {
+		tracksOpen = true;
+		trackScroll = 0;
+	}
+
+	void closeTracks() {
+		tracksOpen = false;
+		openControls();
+	}
+
+	int trackScroll() {
+		return trackScroll;
+	}
+
+	void scrollTracks(int lines) {
+		trackScroll += lines;
+	}
+
+	void limitTrackScroll(int max) {
+		trackScroll = Math.clamp(trackScroll, 0, Math.max(0, max));
+	}
+
+	void selectLiveAudio(int index) {
+		if (player != null && index != player.selectedAudio()) {
+			liveAudio = index;
+			closePlayer();
+		}
+
+		closeTracks();
+	}
+
+	/** What to show at this moment. */
+	List<Subtitle> subtitles() {
+		return subtitles;
+	}
+
+	/** The picture of the last of the {@link #subtitles}, or null for texts. */
+	ScreenTexture subtitleTexture() {
+		return subtitleTexture;
+	}
+
+	private void updateSubtitles() {
+		subtitles = player == null || !fresh ? List.of() : player.subtitles();
+		VideoFrame picture = subtitles.isEmpty() ? null : subtitles.getLast().picture();
+
+		if (picture != subtitlePicture) {
+			if (subtitleTexture != null) {
+				subtitleTexture.close();
+			}
+
+			subtitlePicture = picture;
+			subtitleTexture = picture == null ? null : ImageCache.upload(picture);
+		}
+	}
+
 	void send(ScreenAction action, int value, String text) {
 		ClientPlayNetworking.send(new Payloads.Action(info.id(), action, menu == null ? 0 : menu.revision(), value, text));
 
 		if (action == ScreenAction.SEEK) {
 			// Several quick clicks must add up, without waiting for the server.
 			position = value;
+		} else if (action == ScreenAction.SET_AUDIO || action == ScreenAction.SET_SUBTITLES) {
+			closeTracks();
 		}
 	}
 
@@ -115,6 +209,9 @@ final class ClientScreen {
 			if (!sameMedia) {
 				position = 0;
 				duration = 0;
+				tracks = MediaTracks.NONE;
+				tracksOpen = false;
+				liveAudio = -1;
 			}
 		}
 
@@ -158,7 +255,7 @@ final class ClientScreen {
 				return;
 			}
 
-			player = new StreamPlayer(config.maxQuality, config.bufferSeconds);
+			player = new StreamPlayer(config.maxQuality, config.bufferSeconds, info.live() ? liveAudio : -1);
 		}
 
 		player.feed(payload.data());
@@ -178,6 +275,11 @@ final class ClientScreen {
 
 	/** Copies the newest picture to the GPU. */
 	void uploadFrame() {
+		uploadPicture();
+		updateSubtitles();
+	}
+
+	private void uploadPicture() {
 		VideoFrame frame = player == null ? null : player.pollFrame();
 
 		if (frame == null) {
@@ -225,6 +327,8 @@ final class ClientScreen {
 		if (player != null) {
 			closePlayer();
 		}
+
+		updateSubtitles();
 
 		if (texture != null && !keepPicture) {
 			texture.close();

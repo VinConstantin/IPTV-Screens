@@ -27,6 +27,7 @@ import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentUtils;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerLevel;
@@ -38,6 +39,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import io.github.vinconstantin.minecraftiptv.menu.TvMenu;
+import io.github.vinconstantin.minecraftiptv.net.Payloads;
 import io.github.vinconstantin.minecraftiptv.playlist.Catalog;
 import io.github.vinconstantin.minecraftiptv.playlist.CatalogLoader;
 import io.github.vinconstantin.minecraftiptv.playlist.MediaItem;
@@ -73,7 +75,7 @@ public final class IptvCommand {
 
 	static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
 		LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("iptv").requires(ScreenAccess.command(context -> ScreenAccess.canUse(context) || ScreenAccess.canSetup(context), true));
-		root.executes(IptvCommand::help);
+		root.executes(IptvCommand::openOrHelp);
 		root.then(Commands.literal("help").executes(IptvCommand::help));
 		root.then(Commands.literal("set").requires(CAN_SETUP)
 				.then(Commands.argument("playlist", StringArgument.greedyString()).executes(IptvCommand::set)));
@@ -171,8 +173,57 @@ public final class IptvCommand {
 		return 1;
 	}
 
+	/** The player typed the command alone, and has no default playlist. */
+	private static int openOrHelp(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+		ServerPlayer player = context.getSource().getPlayer();
+		return player != null && openMenu(player) ? 1 : help(context);
+	}
+
+	private static boolean openMenu(ServerPlayer player) {
+		Optional<TvScreen> screen = ScreenAccess.canUse(player.getPermissionContext()) ? findScreen(player) : Optional.empty();
+		screen.ifPresent(found -> MinecraftIptv.screens().openMenu(player.level(), found.id()));
+		return screen.isPresent();
+	}
+
+	/** The player typed the command alone, and has a default playlist. */
+	static void onSetup(ServerPlayer player, Payloads.Setup payload) {
+		CommandSourceStack source = player.createCommandSourceStack();
+
+		if (!ScreenAccess.canSetup(player.getPermissionContext())) {
+			if (!openMenu(player)) {
+				source.sendFailure(message("no_setup_permission"));
+			}
+
+			return;
+		}
+
+		try {
+			PlaylistSource playlist = PlaylistSource.of(payload.url(), payload.username(), payload.password());
+			Optional<TvScreen> existing = findScreen(player);
+
+			// Nothing to change: keep what it is playing.
+			if (existing.isPresent() && existing.get().source().equals(playlist) && existing.get().area().equals(detect(player).area())) {
+				openMenu(player);
+			} else {
+				set(source, new PlaylistSource.Parsed(playlist, ""));
+			}
+		} catch (PlaylistException e) {
+			source.sendFailure(Component.literal(e.getMessage()));
+		} catch (CommandSyntaxException e) {
+			source.sendFailure(ComponentUtils.fromMessage(e.getRawMessage()));
+		}
+	}
+
 	private static int set(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-		CommandSourceStack source = context.getSource();
+		try {
+			return set(context.getSource(), PlaylistSource.parse(StringArgument.getString(context, "playlist")));
+		} catch (PlaylistException e) {
+			context.getSource().sendFailure(Component.literal(e.getMessage()));
+			return 0;
+		}
+	}
+
+	private static int set(CommandSourceStack source, PlaylistSource.Parsed parsed) throws CommandSyntaxException {
 		ServerPlayer player = source.getPlayerOrException();
 		ScreenDetector.Result result = detect(player);
 		ServerLevel level = player.level();
@@ -185,21 +236,12 @@ public final class IptvCommand {
 			return 0;
 		}
 
-		PlaylistSource.Parsed parsed;
-
-		try {
-			parsed = PlaylistSource.parse(StringArgument.getString(context, "playlist"));
-		} catch (PlaylistException e) {
-			source.sendFailure(Component.literal(e.getMessage()));
-			return 0;
-		}
-
 		ScreenArea area = result.area();
 		MinecraftIptv.screens().catalogs().forget(parsed.source());
 		source.sendSuccess(() -> message("loading"), false);
 		whenLoaded(source, parsed.source(), CompletableFuture::completedFuture, catalog -> {
 			UUID id = UUID.randomUUID();
-			MinecraftIptv.screens().put(level, new TvScreen(id, area, parsed.source(), catalog.maxConnections(), Optional.empty(), false, 0));
+			MinecraftIptv.screens().put(level, TvScreen.create(id, area, parsed.source(), catalog.maxConnections()));
 			source.sendSuccess(() -> message("created", area.width(), area.height()), false);
 
 			if (!parsed.query().isEmpty()) {

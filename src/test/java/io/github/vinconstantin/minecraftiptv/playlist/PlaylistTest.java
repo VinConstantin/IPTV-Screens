@@ -18,6 +18,16 @@ class PlaylistTest {
 	}
 
 	@Test
+	void readsTheFieldsOfTheSettings() throws Exception {
+		PlaylistSource account = PlaylistSource.of(" http://host:8080/ ", " me ", " secret ");
+		assertEquals(new PlaylistSource("http://host:8080", "me", "secret"), account);
+		assertEquals(account, PlaylistSource.of("http://host:8080/get.php?username=me&password=secret&type=m3u_plus", "", ""));
+		assertFalse(PlaylistSource.of("http://host/list.m3u", "", "").isXtream());
+		assertThrows(PlaylistException.class, () -> PlaylistSource.of("", "me", "secret"));
+		assertThrows(PlaylistException.class, () -> PlaylistSource.of("http://host", "me", ""));
+	}
+
+	@Test
 	void parsesXtreamAccounts() throws Exception {
 		PlaylistSource.Parsed parsed = PlaylistSource.parse("  http://host:8080/ user p@ss   movie:The  End ");
 		assertEquals(new PlaylistSource("http://host:8080", "user", "p@ss"), parsed.source());
@@ -56,7 +66,7 @@ class PlaylistTest {
 	@Test
 	void neverPrintsCredentials() {
 		assertFalse(new PlaylistSource("http://host", "user", "secret").toString().contains("secret"));
-		assertFalse(new MediaItem(MediaKind.LIVE, "1", "A", "", "", "http://host/secret").toString().contains("secret"));
+		assertFalse(new MediaItem(MediaKind.LIVE, "1", "A", "", "", "http://host/secret", "").toString().contains("secret"));
 	}
 
 	@Test
@@ -99,6 +109,6 @@ class PlaylistTest {
 	}
 
 	private static MediaItem item(String id, String name) {
-		return new MediaItem(MediaKind.LIVE, id, name, "", "", "http://host/" + id);
+		return new MediaItem(MediaKind.LIVE, id, name, "", "", "http://host/" + id, "");
 	}
 }

@@ -58,7 +58,19 @@ public final class Catalog {
 			return catalog;
 		}
 
-		JsonElement account = getJson(source.apiUrl(""));
+		JsonElement account;
+
+		try {
+			account = getJson(source.apiUrl(""));
+		} catch (PlaylistException e) {
+			if (e.httpStatus() == 401 || e.httpStatus() == 403 || e.httpStatus() == 404) {
+				// Many providers answer this way instead of explaining that the password is wrong.
+				throw new PlaylistException("The IPTV server refused this account: check the address, username and password (HTTP " + e.httpStatus() + ")");
+			}
+
+			throw e;
+		}
+
 		JsonObject user = account instanceof JsonObject object && object.get("user_info") instanceof JsonObject info ? info : null;
 
 		if (user == null || !string(user, "auth").equals("1")) {
@@ -194,7 +206,7 @@ public final class Catalog {
 					default -> "";
 				};
 				items.add(new MediaItem(kind, id, name.isEmpty() ? "#" + id : name,
-						categories.getOrDefault(string(object, "category_id"), ""), "", url));
+						categories.getOrDefault(string(object, "category_id"), ""), "", url, image(object)));
 			}
 		});
 		return List.copyOf(items);
@@ -208,6 +220,7 @@ public final class Catalog {
 		}
 
 		String show = root.get("info") instanceof JsonObject info ? string(info, "name").strip() : "";
+		String poster = root.get("info") instanceof JsonObject info ? image(info) : "";
 		List<JsonObject> episodes = new ArrayList<>();
 		collectEpisodes(root.get("episodes"), episodes);
 		TreeMap<Integer, List<MediaItem>> byNumber = new TreeMap<>();
@@ -221,7 +234,7 @@ public final class Catalog {
 				String title = string(episode, "title").strip();
 				String name = title.isEmpty() ? show + " - S" + season + "E" + number : title;
 				byNumber.computeIfAbsent(season, key -> new ArrayList<>()).add(new MediaItem(MediaKind.EPISODE, id, name, show, seriesId,
-						source.fileUrl("series", id, string(episode, "container_extension"))));
+						source.fileUrl("series", id, string(episode, "container_extension")), poster));
 			}
 		}
 
@@ -280,6 +293,13 @@ public final class Catalog {
 		// JSON errors can quote the answer, so they are not forwarded.
 		boolean malformed = !(e instanceof IOException) || e.getClass().getName().startsWith("com.google.gson");
 		return malformed ? new PlaylistException("The IPTV server sent an invalid answer; is the address right?") : Http.sanitize((IOException) e);
+	}
+
+	/** Shows use another name for it than channels and movies. */
+	private static String image(JsonObject object) {
+		String image = string(object, "stream_icon").strip();
+		image = image.isEmpty() ? string(object, "cover").strip() : image;
+		return image.startsWith("http://") || image.startsWith("https://") ? image.replace(" ", "%20") : "";
 	}
 
 	private static String string(JsonObject object, String key) {

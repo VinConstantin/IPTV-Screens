@@ -8,11 +8,13 @@ import net.minecraft.network.codec.StreamCodec;
 public enum ScreenAction {
 	OPEN_MENU,
 	CLOSE_MENU,
-	/** Row number. */
-	MENU_ROW,
+	/** Position among the visible entries. */
+	MENU_ENTRY,
 	MENU_BACK,
-	/** -1 or 1. */
-	MENU_PAGE,
+	/** Number of a {@link io.github.vinconstantin.minecraftiptv.menu.MenuView.Tab}. */
+	MENU_TAB,
+	/** Lines to go down, or up when negative. */
+	MENU_SCROLL,
 	/** Uses the text of the packet. */
 	MENU_SEARCH,
 	/** 1 to play, 0 to pause. */
@@ -20,7 +22,11 @@ public enum ScreenAction {
 	/** Position in seconds. */
 	SEEK,
 	/** -1 or 1. */
-	STEP;
+	STEP,
+	/** Number of the track. */
+	SET_AUDIO,
+	/** Number of the track, or -1 for none. */
+	SET_SUBTITLES;
 
 	static final StreamCodec<ByteBuf, ScreenAction> CODEC =
 			ByteBufCodecs.VAR_INT.map(i -> values()[Math.floorMod(i, values().length)], ScreenAction::ordinal);

@@ -15,11 +15,14 @@ import net.minecraft.resources.Identifier;
 
 import io.github.vinconstantin.minecraftiptv.MinecraftIptv;
 import io.github.vinconstantin.minecraftiptv.menu.MenuView;
+import io.github.vinconstantin.minecraftiptv.menu.Thumbnails;
+import io.github.vinconstantin.minecraftiptv.relay.MediaTracks;
 import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
 
 public final class Payloads {
 	private static final int MAX_DATA = 64 * 1024;
 	public static final int MAX_TEXT = 100;
+	public static final int MAX_ADDRESS = 2048;
 
 	private Payloads() {
 	}
@@ -29,7 +32,11 @@ public final class Payloads {
 		PayloadTypeRegistry.clientboundPlay().register(Data.TYPE, Data.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(Status.TYPE, Status.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(Progress.TYPE, Progress.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Tracks.TYPE, Tracks.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(Menu.TYPE, Menu.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Image.TYPE, Image.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(ImageRequest.TYPE, ImageRequest.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(Setup.TYPE, Setup.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(Watch.TYPE, Watch.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(Ack.TYPE, Ack.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(Action.TYPE, Action.CODEC);
@@ -133,6 +140,21 @@ public final class Payloads {
 		}
 	}
 
+	/** Server to client: the languages of what is playing. */
+	public record Tracks(UUID screen, MediaTracks tracks) implements CustomPacketPayload {
+		public static final Type<Tracks> TYPE = new Type<>(MinecraftIptv.id("tracks"));
+		static final StreamCodec<ByteBuf, Tracks> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Tracks::screen,
+				MediaTracks.CODEC, Tracks::tracks,
+				Tracks::new
+		);
+
+		@Override
+		public Type<Tracks> type() {
+			return TYPE;
+		}
+	}
+
 	/** Server to client: the menu shown on a screen, or nothing when it is closed. */
 	public record Menu(UUID screen, Optional<MenuView> view) implements CustomPacketPayload {
 		public static final Type<Menu> TYPE = new Type<>(MinecraftIptv.id("menu"));
@@ -145,6 +167,56 @@ public final class Payloads {
 		@Override
 		public Type<Menu> type() {
 			return TYPE;
+		}
+	}
+
+	/** Client to server: send a picture of the menu. */
+	public record ImageRequest(int image) implements CustomPacketPayload {
+		public static final Type<ImageRequest> TYPE = new Type<>(MinecraftIptv.id("image_request"));
+		static final StreamCodec<ByteBuf, ImageRequest> CODEC = StreamCodec.composite(ByteBufCodecs.VAR_INT, ImageRequest::image, ImageRequest::new);
+
+		@Override
+		public Type<ImageRequest> type() {
+			return TYPE;
+		}
+	}
+
+	/** Server to client: a small PNG or JPEG file, empty when the picture is not available. */
+	public record Image(int image, byte[] data) implements CustomPacketPayload {
+		public static final Type<Image> TYPE = new Type<>(MinecraftIptv.id("image"));
+		static final StreamCodec<ByteBuf, Image> CODEC = StreamCodec.composite(
+				ByteBufCodecs.VAR_INT, Image::image,
+				ByteBufCodecs.byteArray(Thumbnails.MAX_BYTES), Image::data,
+				Image::new
+		);
+
+		@Override
+		public Type<Image> type() {
+			return TYPE;
+		}
+	}
+
+	/**
+	 * Client to server: use this playlist on the wall the player is looking at. Only sent when the player types
+	 * {@code /iptv} alone, so that a server cannot ask for the credentials.
+	 */
+	public record Setup(String url, String username, String password) implements CustomPacketPayload {
+		public static final Type<Setup> TYPE = new Type<>(MinecraftIptv.id("setup"));
+		static final StreamCodec<ByteBuf, Setup> CODEC = StreamCodec.composite(
+				ByteBufCodecs.stringUtf8(MAX_ADDRESS), Setup::url,
+				ByteBufCodecs.stringUtf8(MAX_ADDRESS), Setup::username,
+				ByteBufCodecs.stringUtf8(MAX_ADDRESS), Setup::password,
+				Setup::new
+		);
+
+		@Override
+		public Type<Setup> type() {
+			return TYPE;
+		}
+
+		@Override
+		public String toString() {
+			return "Setup";
 		}
 	}
 

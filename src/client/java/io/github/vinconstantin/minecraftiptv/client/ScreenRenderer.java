@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelSubmitContext;
@@ -22,17 +23,9 @@ import io.github.vinconstantin.minecraftiptv.screen.ScreenArea;
 final class ScreenRenderer {
 	/** Distance between the blocks, the picture and what is above it: large enough not to flicker from far away. */
 	private static final double LAYER = 0.01;
-	private static final int TEXT_COLOR = 0xFFFFFFFF;
-	private static final int DETAIL_COLOR = 0xFF9FB0C0;
-	private static final int HOVER_COLOR = 0xFF2F8FD8;
-	private static final int MESSAGE_BACKGROUND = 0xC0101418;
 
-	/**
-	 * @param texture null without a picture
-	 * @param cursorX where the player is looking, or negative
-	 */
-	private record State(ScreenArea area, Identifier texture, float aspect, Component title, Component message, ScreenUi ui, float cursorX,
-			float cursorY) {
+	/** @param texture null without a picture */
+	private record State(ScreenArea area, Identifier texture, float aspect, ScreenUi ui) {
 	}
 
 	private final ClientScreens screens;
@@ -46,6 +39,7 @@ final class ScreenRenderer {
 
 	void extract(LevelExtractionContext context) {
 		states.clear();
+		screens.images().trim();
 		ScreenTarget target = screens.target(context.deltaTracker().getGameTimeDeltaPartialTick(true));
 
 		for (ClientScreen screen : screens.visible()) {
@@ -57,11 +51,9 @@ final class ScreenRenderer {
 			}
 
 			ScreenTexture texture = screen.texture();
-			ScreenUi ui = ScreenUi.of(screen);
 			boolean targeted = target != null && target.screen() == screen;
-			states.add(new State(area, texture == null ? null : texture.location(), texture == null ? 1 : texture.aspect(),
-					Component.literal(screen.info().title()), screen.message(), ui,
-					targeted ? target.u() * ui.width() : -1, targeted ? target.v() * ui.height() : -1));
+			ScreenUi ui = ScreenUi.of(screen, screens.images(), targeted ? target.u() : -1, targeted ? target.v() : -1);
+			states.add(new State(area, texture == null ? null : texture.location(), texture == null ? 1 : texture.aspect(), ui));
 		}
 	}
 
@@ -73,7 +65,7 @@ final class ScreenRenderer {
 				submitPicture(context, state, camera);
 			}
 
-			if (state.message != null || !state.ui.boxes().isEmpty()) {
+			if (!state.ui.rects().isEmpty() || !state.ui.pictures().isEmpty()) {
 				submitUi(context, state, camera);
 			}
 		}
@@ -142,100 +134,49 @@ final class ScreenRenderer {
 		// From here on, coordinates are those of the layout: from the top left corner, downwards.
 		poseStack.scale(scale, -scale, scale);
 		poseStack.translate(-ui.width() / 2, -ui.height() / 2, 0);
-		Painter painter = new Painter(context, poseStack, Minecraft.getInstance().font, (float) LAYER * ui.unitsPerBlock());
-		ScreenUi.Box hovered = state.cursorX < 0 ? null : ui.buttonAt(state.cursorX, state.cursorY);
+		Font font = Minecraft.getInstance().font;
 
-		if (state.message != null) {
-			painter.message(ui, state.title, state.message);
-		}
+		for (int layer = ScreenUi.LAYER_BACKGROUND; layer <= ScreenUi.LAYER_TEXT; layer++) {
+			var collector = context.submitNodeCollector().order(layer + 1);
 
-		for (ScreenUi.Box box : ui.boxes()) {
-			painter.box(box, box == hovered);
-		}
+			for (ScreenUi.Rect rect : ui.rects()) {
+				if (rect.layer() == layer) {
+					collector.submitTextBackground(poseStack, rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height(), rect.color(),
+							Font.DisplayMode.NORMAL, LightCoordsUtil.FULL_BRIGHT);
+				}
+			}
 
-		if (state.cursorX >= 0 && !ui.boxes().isEmpty()) {
-			painter.fill(state.cursorX - 1.5F, state.cursorY - 1.5F, 3, 3, TEXT_COLOR);
+			for (ScreenUi.Image image : ui.pictures()) {
+				if (image.layer() == layer) {
+					collector.submitCustomGeometry(poseStack, RenderTypes.text(image.texture()), (pose, buffer) -> drawImage(pose, buffer, image));
+				}
+			}
+
+			if (layer == ScreenUi.LAYER_TEXT) {
+				for (ScreenUi.Text text : ui.texts()) {
+					poseStack.pushPose();
+					poseStack.translate(text.x(), text.y(), 0);
+					poseStack.scale(text.scale(), text.scale(), 1);
+					collector.submitText(poseStack, 0, 0, Component.literal(text.text()).getVisualOrderText(), false,
+							Font.DisplayMode.NORMAL, LightCoordsUtil.FULL_BRIGHT, text.color(), 0, 0);
+					poseStack.popPose();
+				}
+			}
+
+			// The next layer is slightly in front.
+			poseStack.translate(0, 0, (float) LAYER * ui.unitsPerBlock() / 5);
 		}
 
 		poseStack.popPose();
 	}
 
-	/** Draws every shape slightly in front of the previous one. */
-	private static final class Painter {
-		private final LevelSubmitContext context;
-		private final PoseStack poseStack;
-		private final Font font;
-		private final float step;
-		private int order;
-
-		private Painter(LevelSubmitContext context, PoseStack poseStack, Font font, float layer) {
-			this.context = context;
-			this.poseStack = poseStack;
-			this.font = font;
-			this.step = layer / 10;
-		}
-
-		private void raise() {
-			order++;
-			poseStack.translate(0, 0, step);
-		}
-
-		private void fill(float x, float y, float width, float height, int color) {
-			raise();
-			context.submitNodeCollector().order(order).submitTextBackground(poseStack, x, y, x + width, y + height, color,
-					Font.DisplayMode.NORMAL, LightCoordsUtil.FULL_BRIGHT);
-		}
-
-		private void text(String text, float x, float y, int color) {
-			context.submitNodeCollector().order(order).submitText(poseStack, x, y, Component.literal(text).getVisualOrderText(), false,
-					Font.DisplayMode.NORMAL, LightCoordsUtil.FULL_BRIGHT, color, 0, 0);
-		}
-
-		private String fit(String text, float width) {
-			if (font.width(text) <= width) {
-				return text;
-			}
-
-			return font.plainSubstrByWidth(text, Math.max(0, (int) width - font.width("..."))) + "...";
-		}
-
-		private void box(ScreenUi.Box box, boolean hovered) {
-			if (box.color() != 0) {
-				fill(box.x(), box.y(), box.width(), box.height(), hovered ? HOVER_COLOR : box.color());
-			}
-
-			String text = box.text().getString();
-			String detail = box.detail().getString();
-
-			if (text.isEmpty() && detail.isEmpty()) {
-				return;
-			}
-
-			raise();
-			float y = box.y() + (box.height() - font.lineHeight) / 2 + 1;
-			float available = box.width() - 8;
-
-			if (!detail.isEmpty()) {
-				detail = fit(detail, available * 0.4F);
-				float detailWidth = font.width(detail);
-				text(detail, box.x() + box.width() - 4 - detailWidth, y, hovered ? TEXT_COLOR : DETAIL_COLOR);
-				available -= detailWidth + 6;
-			}
-
-			text = fit(text, available);
-			text(text, box.centered() ? box.x() + (box.width() - font.width(text)) / 2 : box.x() + 4, y, TEXT_COLOR);
-		}
-
-		private void message(ScreenUi ui, Component title, Component message) {
-			String first = fit(title.getString(), ui.width() - 24);
-			String second = fit(message.getString(), ui.width() - 24);
-			float width = Math.max(font.width(first), font.width(second)) + 16;
-			float x = (ui.width() - width) / 2;
-			float y = ui.height() / 2 - 16;
-			fill(x, y, width, 32, MESSAGE_BACKGROUND);
-			raise();
-			text(first, (ui.width() - font.width(first)) / 2F, y + 6, TEXT_COLOR);
-			text(second, (ui.width() - font.width(second)) / 2F, y + 18, DETAIL_COLOR);
-		}
+	private static void drawImage(PoseStack.Pose pose, VertexConsumer buffer, ScreenUi.Image image) {
+		float right = image.x() + image.width();
+		float bottom = image.y() + image.height();
+		int light = LightCoordsUtil.FULL_BRIGHT;
+		buffer.addVertex(pose, image.x(), bottom, 0).setColor(image.color()).setUv(image.u0(), image.v1()).setLight(light);
+		buffer.addVertex(pose, right, bottom, 0).setColor(image.color()).setUv(image.u1(), image.v1()).setLight(light);
+		buffer.addVertex(pose, right, image.y(), 0).setColor(image.color()).setUv(image.u1(), image.v0()).setLight(light);
+		buffer.addVertex(pose, image.x(), image.y(), 0).setColor(image.color()).setUv(image.u0(), image.v0()).setLight(light);
 	}
 }

@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -26,6 +27,8 @@ import io.github.vinconstantin.minecraftiptv.media.Natives;
 import io.github.vinconstantin.minecraftiptv.net.Payloads;
 import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
 import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
+import io.github.vinconstantin.minecraftiptv.playlist.PlaylistSource;
+import io.github.vinconstantin.minecraftiptv.screen.ScreenArea;
 
 /** Decides which screens to play, and how loud. Render thread only. */
 public final class ClientScreens {
@@ -34,6 +37,7 @@ public final class ClientScreens {
 
 	private final ClientConfig config;
 	private final Map<UUID, ClientScreen> screens = new HashMap<>();
+	private final ImageCache images = new ImageCache();
 	private Identifier dimension;
 	private int serverViewDistance;
 
@@ -100,6 +104,22 @@ public final class ClientScreens {
 		}
 	}
 
+	void onImage(Payloads.Image payload) {
+		images.onImage(payload);
+	}
+
+	void onTracks(Payloads.Tracks payload) {
+		ClientScreen screen = screens.get(payload.screen());
+
+		if (screen != null) {
+			screen.setTracks(payload.tracks());
+		}
+	}
+
+	ImageCache images() {
+		return images;
+	}
+
 	/** The point of a screen the player is looking at, or null. */
 	ScreenTarget target(float partialTick) {
 		return ScreenTarget.find(Minecraft.getInstance(), visible(), partialTick);
@@ -122,9 +142,9 @@ public final class ClientScreens {
 
 		Minecraft minecraft = Minecraft.getInstance();
 		ClientScreen screen = target.screen();
-		ScreenUi ui = ScreenUi.of(screen);
+		ScreenUi ui = ScreenUi.of(screen, null, target.u(), target.v());
 		float x = target.u() * ui.width();
-		ScreenUi.Box button = ui.buttonAt(x, target.v() * ui.height());
+		ScreenUi.Button button = ui.buttonAt(x, target.v() * ui.height());
 
 		if (button != null) {
 			if (screen.menu() == null) {
@@ -133,11 +153,15 @@ public final class ClientScreens {
 
 			minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK));
 
-			if (button.action() == ScreenAction.MENU_SEARCH) {
+			if (button.local() != null) {
+				button.local().run();
+			} else if (button.action() == ScreenAction.MENU_SEARCH) {
 				minecraft.gui.setScreen(new SearchScreen(text -> screen.send(ScreenAction.MENU_SEARCH, 0, text)));
 			} else {
-				screen.send(button.action(), ui.valueAt(button, x, screen.duration()), "");
+				screen.send(button.action(), button.valueAt(x), "");
 			}
+		} else if (screen.showsTracks()) {
+			screen.closeTracks();
 		} else if (screen.menu() == null) {
 			if (screen.showsControls()) {
 				screen.closeControls();
@@ -147,7 +171,45 @@ public final class ClientScreens {
 		}
 	}
 
-	void clear() {
+	/** Scrolls the list the player is looking at, if there is one, instead of the hotbar. */
+	public boolean scroll(int lines) {
+		ScreenTarget target = capturesUseKey() ? target(1) : null;
+
+		if (target == null) {
+			return false;
+		}
+
+		ClientScreen screen = target.screen();
+
+		if (screen.showsTracks()) {
+			screen.scrollTracks(-lines);
+			return true;
+		} else if (screen.menu() == null) {
+			return false;
+		}
+
+		if (screen.menu().total() > screen.menu().style().size() && lines != 0) {
+			screen.send(ScreenAction.MENU_SCROLL, -lines, "");
+		}
+
+		return true;
+	}
+
+	/** Uses the default playlist on the wall the player is looking at. Returns false when there is none. */
+	boolean setupDefault() {
+		PlaylistSource playlist = config.playlist();
+
+		if (playlist == null || !ClientPlayNetworking.canSend(Payloads.Setup.TYPE)) {
+			return false;
+		}
+
+		ClientPlayNetworking.send(new Payloads.Setup(playlist.url(), playlist.username(), playlist.password()));
+		return true;
+	}
+
+	/** Stops everything, when leaving a world or a server. */
+	public void clear() {
+		images.clear();
 		screens.values().forEach(screen -> screen.stop(false));
 		screens.clear();
 		dimension = null;
@@ -158,6 +220,36 @@ public final class ClientScreens {
 		Minecraft minecraft = Minecraft.getInstance();
 		boolean here = minecraft.level != null && minecraft.level.dimension().identifier().equals(dimension);
 		return here && config.enabled ? screens.values() : List.of();
+	}
+
+	/**
+	 * What the closest screen looks like.
+	 *
+	 * @param texture null without a picture
+	 * @param title empty when nothing is selected
+	 * @param message what it says instead of showing a picture, or null
+	 */
+	public record Preview(double wallAspect, Identifier texture, double pictureAspect, String title, Component message) {
+	}
+
+	/** Returns null without a screen around the player. */
+	public Preview preview() {
+		Minecraft minecraft = Minecraft.getInstance();
+
+		if (minecraft.player == null) {
+			return null;
+		}
+
+		Vec3 position = minecraft.player.getEyePosition();
+		return visible().stream()
+				.filter(screen -> distance(screen, position) <= config.viewDistance)
+				.min(Comparator.comparingDouble(screen -> distance(screen, position)))
+				.map(screen -> {
+					ScreenTexture texture = screen.texture();
+					ScreenArea area = screen.info().area();
+					return new Preview((double) area.width() / area.height(), texture == null ? null : texture.location(),
+							texture == null ? 1 : texture.aspect(), screen.info().title(), screen.message());
+				}).orElse(null);
 	}
 
 	/** Number of screens showing a picture; used by the tests. */
@@ -171,6 +263,11 @@ public final class ClientScreens {
 	}
 
 	void tick(Minecraft minecraft) {
+		if (minecraft.level == null) {
+			clear();
+			return;
+		}
+
 		if (screens.isEmpty() || minecraft.player == null || !ClientPlayNetworking.canSend(Payloads.Watch.TYPE)) {
 			return;
 		}
@@ -206,13 +303,23 @@ public final class ClientScreens {
 		return Math.sqrt(screen.info().area().box().distanceToSqr(position));
 	}
 
+	/** From 0, silent, to 1. */
+	static float distanceGain(double distance, int hearingDistance, boolean fade) {
+		if (!fade) {
+			return distance <= hearingDistance ? 1 : 0;
+		}
+
+		float linear = (float) Math.max(0, 1 - distance / hearingDistance);
+		return linear * linear;
+	}
+
 	private void updateVolume(Minecraft minecraft, ClientScreen screen) {
 		Camera camera = minecraft.gameRenderer.mainCamera();
 		Vec3 position = camera.position();
 		double distance = distance(screen, position);
 		boolean muted = minecraft.isPaused() || config.muteWhenUnfocused && !minecraft.isWindowActive();
-		float gain = muted ? 0 : (float) Math.max(0, 1 - distance / config.hearingDistance);
-		gain *= gain * config.volume / 100F * minecraft.options.getFinalSoundSourceVolume(SoundSource.RECORDS);
+		float gain = muted ? 0 : distanceGain(distance, config.hearingDistance, config.fadeWithDistance);
+		gain *= config.volume / 100F * minecraft.options.getFinalSoundSourceVolume(SoundSource.RECORDS);
 		float pan = 0;
 
 		if (config.directionalSound) {
