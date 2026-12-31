@@ -1,0 +1,228 @@
+package io.github.vinconstantin.minecraftiptv.client;
+
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3fc;
+
+import io.github.vinconstantin.minecraftiptv.client.gui.SearchScreen;
+import io.github.vinconstantin.minecraftiptv.media.Natives;
+import io.github.vinconstantin.minecraftiptv.net.Payloads;
+import io.github.vinconstantin.minecraftiptv.net.ScreenAction;
+import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
+
+/** Decides which screens to play, and how loud. Render thread only. */
+public final class ClientScreens {
+	/** Avoids starting and stopping repeatedly at the edge of the view distance. */
+	private static final int HYSTERESIS = 8;
+
+	private final ClientConfig config;
+	private final Map<UUID, ClientScreen> screens = new HashMap<>();
+	private Identifier dimension;
+	private int serverViewDistance;
+
+	ClientScreens(ClientConfig config) {
+		this.config = config;
+	}
+
+	void onScreens(Payloads.Screens payload) {
+		Set<UUID> present = new HashSet<>();
+
+		for (ScreenInfo info : payload.screens()) {
+			present.add(info.id());
+			ClientScreen screen = screens.get(info.id());
+
+			if (screen == null) {
+				screens.put(info.id(), new ClientScreen(info));
+			} else {
+				screen.update(info);
+			}
+		}
+
+		screens.entrySet().removeIf(entry -> {
+			boolean gone = !present.contains(entry.getKey());
+
+			if (gone) {
+				entry.getValue().stop(false);
+			}
+
+			return gone;
+		});
+		dimension = payload.dimension();
+		serverViewDistance = payload.maxViewDistance();
+	}
+
+	void onStatus(Payloads.Status payload) {
+		ClientScreen screen = screens.get(payload.screen());
+
+		if (screen != null) {
+			screen.onStatus(payload);
+		}
+	}
+
+	void onData(Payloads.Data payload) {
+		ClientScreen screen = screens.get(payload.screen());
+
+		if (screen != null) {
+			screen.onData(payload, config);
+		}
+	}
+
+	void onProgress(Payloads.Progress payload) {
+		ClientScreen screen = screens.get(payload.screen());
+
+		if (screen != null) {
+			screen.setProgress(payload.position(), payload.duration());
+		}
+	}
+
+	void onMenu(Payloads.Menu payload) {
+		ClientScreen screen = screens.get(payload.screen());
+
+		if (screen != null) {
+			screen.setMenu(payload.view().orElse(null));
+		}
+	}
+
+	/** The point of a screen the player is looking at, or null. */
+	ScreenTarget target(float partialTick) {
+		return ScreenTarget.find(Minecraft.getInstance(), visible(), partialTick);
+	}
+
+	/** Whether the use key belongs to a screen right now, instead of to the held item. Sneaking always uses the item. */
+	public boolean capturesUseKey() {
+		Minecraft minecraft = Minecraft.getInstance();
+		return minecraft.player != null && !minecraft.player.isSpectator() && !minecraft.player.isSecondaryUseActive()
+				&& !(minecraft.hitResult instanceof EntityHitResult) && target(1) != null;
+	}
+
+	/** Clicks on the screen the player is looking at. */
+	public void click() {
+		ScreenTarget target = target(1);
+
+		if (target == null) {
+			return;
+		}
+
+		Minecraft minecraft = Minecraft.getInstance();
+		ClientScreen screen = target.screen();
+		ScreenUi ui = ScreenUi.of(screen);
+		float x = target.u() * ui.width();
+		ScreenUi.Box button = ui.buttonAt(x, target.v() * ui.height());
+
+		if (button != null) {
+			if (screen.menu() == null) {
+				screen.openControls();
+			}
+
+			minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK));
+
+			if (button.action() == ScreenAction.MENU_SEARCH) {
+				minecraft.gui.setScreen(new SearchScreen(text -> screen.send(ScreenAction.MENU_SEARCH, 0, text)));
+			} else {
+				screen.send(button.action(), ui.valueAt(button, x, screen.duration()), "");
+			}
+		} else if (screen.menu() == null) {
+			if (screen.showsControls()) {
+				screen.closeControls();
+			} else {
+				screen.openControls();
+			}
+		}
+	}
+
+	void clear() {
+		screens.values().forEach(screen -> screen.stop(false));
+		screens.clear();
+		dimension = null;
+	}
+
+	/** The screens of the current dimension. */
+	Collection<ClientScreen> visible() {
+		Minecraft minecraft = Minecraft.getInstance();
+		boolean here = minecraft.level != null && minecraft.level.dimension().identifier().equals(dimension);
+		return here && config.enabled ? screens.values() : List.of();
+	}
+
+	/** Number of screens showing a picture; used by the tests. */
+	public int playingCount() {
+		return (int) screens.values().stream().filter(screen -> screen.isShowingVideo()).count();
+	}
+
+	/** Audio samples played by all screens; used by the tests. */
+	public long playedSamples() {
+		return screens.values().stream().filter(screen -> screen.player() != null).mapToLong(screen -> screen.player().playedSamples()).sum();
+	}
+
+	void tick(Minecraft minecraft) {
+		if (screens.isEmpty() || minecraft.player == null || !ClientPlayNetworking.canSend(Payloads.Watch.TYPE)) {
+			return;
+		}
+
+		Vec3 position = minecraft.player.getEyePosition();
+		int range = Math.min(config.viewDistance, serverViewDistance);
+		Set<ClientScreen> wanted = new HashSet<>();
+
+		if (Natives.isReady()) {
+			visible().stream()
+					.filter(screen -> screen.info().playing())
+					.filter(screen -> distance(screen, position) <= range + (screen.isWatching() ? HYSTERESIS : 0))
+					.sorted(Comparator.comparingDouble(screen -> distance(screen, position)))
+					.limit(config.maxScreens)
+					.forEach(wanted::add);
+		}
+
+		// Stop first, which can free a connection for the screens that start.
+		screens.values().stream().filter(screen -> !wanted.contains(screen)).forEach(screen -> screen.setWatching(false));
+		wanted.forEach(screen -> screen.setWatching(true));
+
+		for (ClientScreen screen : screens.values()) {
+			screen.acknowledge();
+
+			if (screen.player() != null) {
+				screen.player().setMaxHeight(config.maxQuality);
+				updateVolume(minecraft, screen);
+			}
+		}
+	}
+
+	private static double distance(ClientScreen screen, Vec3 position) {
+		return Math.sqrt(screen.info().area().box().distanceToSqr(position));
+	}
+
+	private void updateVolume(Minecraft minecraft, ClientScreen screen) {
+		Camera camera = minecraft.gameRenderer.mainCamera();
+		Vec3 position = camera.position();
+		double distance = distance(screen, position);
+		boolean muted = minecraft.isPaused() || config.muteWhenUnfocused && !minecraft.isWindowActive();
+		float gain = muted ? 0 : (float) Math.max(0, 1 - distance / config.hearingDistance);
+		gain *= gain * config.volume / 100F * minecraft.options.getFinalSoundSourceVolume(SoundSource.RECORDS);
+		float pan = 0;
+
+		if (config.directionalSound) {
+			AABB box = screen.info().area().box();
+			Vec3 direction = box.getCenter().subtract(position).normalize();
+			Vector3fc left = camera.leftVector();
+			pan = -(float) (direction.x * left.x() + direction.y * left.y() + direction.z * left.z());
+		}
+
+		// The far ear still hears the screen, only softer.
+		screen.player().setVolume(gain * (1 - 0.7F * Math.max(0, pan)), gain * (1 - 0.7F * Math.max(0, -pan)));
+	}
+}

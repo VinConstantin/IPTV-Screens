@@ -1,0 +1,603 @@
+package io.github.vinconstantin.minecraftiptv.screen;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.BiPredicate;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+
+import io.github.vinconstantin.minecraftiptv.ScreenAccess;
+import io.github.vinconstantin.minecraftiptv.ServerConfig;
+import io.github.vinconstantin.minecraftiptv.menu.TvMenu;
+import io.github.vinconstantin.minecraftiptv.net.Payloads;
+import io.github.vinconstantin.minecraftiptv.net.ScreenInfo;
+import io.github.vinconstantin.minecraftiptv.playlist.CatalogLoader;
+import io.github.vinconstantin.minecraftiptv.playlist.MediaItem;
+import io.github.vinconstantin.minecraftiptv.playlist.MediaKind;
+import io.github.vinconstantin.minecraftiptv.playlist.PlaylistSource;
+import io.github.vinconstantin.minecraftiptv.relay.FileSession;
+import io.github.vinconstantin.minecraftiptv.relay.StreamRelay;
+import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
+
+/** Server side of the mod: owns the screens and decides who receives what. Server thread only. */
+public final class ScreenManager implements AutoCloseable {
+	private static final long RELAY_LINGER_NANOS = 10_000_000_000L;
+	/** A menu that hides a playing video closes by itself. */
+	private static final long MENU_TIMEOUT_NANOS = 60_000_000_000L;
+	private static final int RANGE_TOLERANCE = 24;
+
+	private record ViewerKey(UUID player, UUID screen) {
+	}
+
+	/** @param screen null for channels, which screens can share; files have a position of their own */
+	private record RelayKey(PlaylistSource source, String url, UUID screen) {
+		private static RelayKey of(TvScreen screen, MediaItem media) {
+			return new RelayKey(screen.source(), media.url(), media.isLive() ? null : screen.id());
+		}
+	}
+
+	private record Closing(PlaylistSource source, StreamRelay relay) {
+	}
+
+	/** @param relay null while waiting for the provider's connection limit */
+	private record Watching(int session, ResourceKey<Level> dimension, StreamRelay relay) {
+	}
+
+	private static final class OpenMenu {
+		private final TvMenu menu;
+		private long lastUsed = System.nanoTime();
+
+		private OpenMenu(TvMenu menu) {
+			this.menu = menu;
+		}
+	}
+
+	private final MinecraftServer server;
+	private final ServerConfig config;
+	private final CatalogLoader catalogs = new CatalogLoader();
+	private final Map<RelayKey, StreamRelay> relays = new HashMap<>();
+	/** Relays that were told to close, but may still be connected. */
+	private final List<Closing> closing = new ArrayList<>();
+	/** Progress of the movies and episodes that are being relayed, by screen. */
+	private final Map<UUID, FileSession> files = new HashMap<>();
+	private final Map<UUID, OpenMenu> menus = new HashMap<>();
+	private final Map<ViewerKey, Watching> viewers = new HashMap<>();
+	private final Map<UUID, Integer> sessions = new HashMap<>();
+	private final Map<UUID, ResourceKey<Level>> syncedDimensions = new HashMap<>();
+	private int nextSession = 1;
+	private int ticks;
+
+	public ScreenManager(MinecraftServer server, ServerConfig config) {
+		this.server = server;
+		this.config = config;
+	}
+
+	public ServerConfig config() {
+		return config;
+	}
+
+	public CatalogLoader catalogs() {
+		return catalogs;
+	}
+
+	public static boolean isScreenBlock(Level level, BlockPos pos) {
+		return level.getBlockState(pos).getBlock() == Blocks.CONCRETE.black();
+	}
+
+	// ---- Changing screens ----
+
+	/** Adds or updates a screen, replacing any other screen that used the same blocks. */
+	public void put(ServerLevel level, TvScreen screen) {
+		ScreenStorage storage = ScreenStorage.of(level);
+
+		for (TvScreen other : List.copyOf(storage.all())) {
+			if (!other.id().equals(screen.id()) && other.area().overlaps(screen.area())) {
+				forget(storage, other.id());
+			}
+		}
+
+		storage.put(screen);
+		stopViewers(screen.id());
+		closeFile(screen.id());
+		sessions.put(screen.id(), nextSession++);
+		syncAll(level);
+	}
+
+	public void remove(ServerLevel level, UUID id) {
+		forget(ScreenStorage.of(level), id);
+		syncAll(level);
+	}
+
+	private void forget(ScreenStorage storage, UUID id) {
+		storage.remove(id);
+		stopViewers(id);
+		closeFile(id);
+		sessions.remove(id);
+		menus.remove(id);
+	}
+
+	/** Starts a channel, a movie or an episode from the beginning. */
+	public void play(ServerLevel level, UUID id, MediaItem media) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen != null) {
+			menus.remove(id);
+			put(level, screen.withMedia(Optional.of(media)));
+			sendMenu(level, id);
+		}
+	}
+
+	public void setPlaying(ServerLevel level, UUID id, boolean playing) {
+		TvScreen screen = current(level, id);
+
+		if (screen != null && screen.media().isPresent() && screen.playing() != playing) {
+			put(level, screen.withPlaying(playing));
+		}
+	}
+
+	/** Has no effect on channels. */
+	public void seek(ServerLevel level, UUID id, double seconds) {
+		TvScreen screen = current(level, id);
+
+		if (screen != null && screen.media().isPresent() && !screen.media().get().isLive()) {
+			FileSession file = files.get(id);
+			double end = file == null || file.duration() <= 0 ? Double.MAX_VALUE : Math.max(0, file.duration() - 5);
+			put(level, screen.withPosition(Math.clamp(seconds, 0, end)));
+		}
+	}
+
+	/** Back to the menu, with nothing selected. */
+	public void stop(ServerLevel level, UUID id) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen != null) {
+			menus.remove(id);
+			put(level, screen.withMedia(Optional.empty()));
+		}
+	}
+
+	/** Plays the next or previous channel or episode. The callback receives false when there is none. */
+	public void step(ServerLevel level, UUID id, int offset, Consumer<Boolean> callback) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen == null || screen.media().isEmpty()) {
+			callback.accept(false);
+			return;
+		}
+
+		MediaItem media = screen.media().get();
+		catalogs.load(screen.source()).thenCompose(catalog -> catalog.step(media, offset)).whenCompleteAsync((next, error) -> {
+			TvScreen now = ScreenStorage.of(level).get(id);
+
+			// Somebody may have chosen something else meanwhile.
+			if (now == null || !now.media().equals(Optional.of(media))) {
+				return;
+			}
+
+			if (error == null && next.isPresent()) {
+				play(level, id, next.get());
+				callback.accept(true);
+			} else {
+				callback.accept(false);
+			}
+		}, server);
+	}
+
+	/** The saved screen, with the live position if it is playing a file. */
+	public TvScreen current(ServerLevel level, UUID id) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+		FileSession file = files.get(id);
+		return screen == null || file == null ? screen : screen.withPosition(file.position());
+	}
+
+	private void onFileEnded(ServerLevel level, UUID id, FileSession file) {
+		// Ignore it if the screen moved on in the meantime.
+		if (files.get(id) != file) {
+			return;
+		}
+
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen != null && screen.media().isPresent() && screen.media().get().kind() == MediaKind.EPISODE) {
+			step(level, id, 1, found -> {
+				if (!found) {
+					stop(level, id);
+				}
+			});
+		} else {
+			stop(level, id);
+		}
+	}
+
+	// ---- Menus ----
+
+	public void openMenu(ServerLevel level, UUID id) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen != null) {
+			menu(level, screen).lastUsed = System.nanoTime();
+			sendMenu(level, id);
+		}
+	}
+
+	private OpenMenu menu(ServerLevel level, TvScreen screen) {
+		UUID id = screen.id();
+		return menus.computeIfAbsent(id, key -> new OpenMenu(new TvMenu(server, () -> catalogs.load(screen.source()),
+				media -> play(level, id, media), () -> sendMenu(level, id))));
+	}
+
+	private void closeMenu(ServerLevel level, UUID id) {
+		menus.remove(id);
+		// A screen with nothing to show opens its menu again.
+		sendMenu(level, id);
+	}
+
+	private void sendMenu(ServerLevel level, UUID id) {
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen != null) {
+			Payloads.Menu payload = menuPayload(level, screen);
+
+			for (ServerPlayer player : level.players()) {
+				if (ServerPlayNetworking.canSend(player, Payloads.Menu.TYPE)) {
+					ServerPlayNetworking.send(player, payload);
+				}
+			}
+		}
+	}
+
+	private Payloads.Menu menuPayload(ServerLevel level, TvScreen screen) {
+		OpenMenu open = screen.media().isEmpty() ? menu(level, screen) : menus.get(screen.id());
+		return new Payloads.Menu(screen.id(), Optional.ofNullable(open).map(menu -> menu.menu.view(screen.media().isPresent())));
+	}
+
+	public void onAction(ServerPlayer player, Payloads.Action payload) {
+		ServerLevel level = player.level();
+		UUID id = payload.screen();
+		TvScreen screen = ScreenStorage.of(level).get(id);
+
+		if (screen == null || player.isSpectator() || !inRange(player, screen)) {
+			return;
+		}
+
+		if (!ScreenAccess.canUse(player.getPermissionContext())) {
+			player.sendSystemMessage(Component.translatable("minecraftiptv.command.no_permission"));
+			return;
+		}
+
+		OpenMenu open = menus.get(id);
+
+		if (open != null) {
+			open.lastUsed = System.nanoTime();
+		}
+
+		switch (payload.action()) {
+			case OPEN_MENU -> openMenu(level, id);
+			case CLOSE_MENU -> closeMenu(level, id);
+			case SET_PLAYING -> setPlaying(level, id, payload.value() != 0);
+			case SEEK -> seek(level, id, payload.value());
+			case STEP -> step(level, id, payload.value() < 0 ? -1 : 1, found -> { });
+			case MENU_ROW -> {
+				if (open != null) {
+					open.menu.clickRow(payload.revision(), payload.value());
+				}
+			}
+			case MENU_BACK -> {
+				if (open != null) {
+					open.menu.back();
+				}
+			}
+			case MENU_PAGE -> {
+				if (open != null) {
+					open.menu.turnPage(payload.value() < 0 ? -1 : 1);
+				}
+			}
+			case MENU_SEARCH -> {
+				if (open != null) {
+					open.menu.search(payload.text());
+				}
+			}
+		}
+	}
+
+	// ---- Synchronization ----
+
+	private int session(UUID id) {
+		return sessions.computeIfAbsent(id, key -> nextSession++);
+	}
+
+	private void syncAll(ServerLevel level) {
+		for (ServerPlayer player : level.players()) {
+			sync(player);
+		}
+	}
+
+	private void sync(ServerPlayer player) {
+		if (!ServerPlayNetworking.canSend(player, Payloads.Screens.TYPE)) {
+			return;
+		}
+
+		ServerLevel level = player.level();
+		List<ScreenInfo> infos = new ArrayList<>();
+		List<TvScreen> screens = List.copyOf(ScreenStorage.of(level).all());
+
+		for (TvScreen screen : screens) {
+			infos.add(new ScreenInfo(screen.id(), screen.area(), session(screen.id()), screen.media().map(MediaItem::name).orElse(""),
+					screen.media().map(MediaItem::isLive).orElse(true), screen.isPlaying()));
+		}
+
+		ServerPlayNetworking.send(player, new Payloads.Screens(level.dimension().identifier(), config.maxViewDistance, infos));
+
+		for (TvScreen screen : screens) {
+			ServerPlayNetworking.send(player, menuPayload(level, screen));
+		}
+
+		syncedDimensions.put(player.getUUID(), level.dimension());
+	}
+
+	// ---- Viewers ----
+
+	public void onWatch(ServerPlayer player, Payloads.Watch payload) {
+		ViewerKey key = new ViewerKey(player.getUUID(), payload.screen());
+		Watching previous = viewers.remove(key);
+
+		if (previous != null) {
+			detach(key, previous);
+		}
+
+		if (payload.watching()) {
+			watch(player, key, payload.session());
+		}
+	}
+
+	private void watch(ServerPlayer player, ViewerKey key, int session) {
+		ServerLevel level = player.level();
+		TvScreen screen = ScreenStorage.of(level).get(key.screen);
+
+		if (screen == null || !screen.isPlaying() || session != session(key.screen) || !inRange(player, screen)) {
+			return;
+		}
+
+		StreamRelay relay = relay(level, screen, screen.media().orElseThrow());
+		viewers.put(key, new Watching(session, level.dimension(), relay));
+		StreamRelay.Viewer viewer = new StreamRelay.Viewer() {
+			@Override
+			public void onData(byte[] data, boolean discontinuity) {
+				ServerPlayNetworking.send(player, new Payloads.Data(key.screen, session, discontinuity, data));
+			}
+
+			@Override
+			public void onStatus(StreamStatus status, String detail) {
+				ServerPlayNetworking.send(player, new Payloads.Status(key.screen, session, status, detail));
+			}
+		};
+
+		if (relay == null) {
+			viewer.onStatus(StreamStatus.FAILED, "This account only allows " + screen.maxConnections() + " stream(s) at the same time");
+		} else {
+			relay.addViewer(key, viewer);
+		}
+	}
+
+	private boolean inRange(ServerPlayer player, TvScreen screen) {
+		double range = config.maxViewDistance + RANGE_TOLERANCE;
+		return screen.area().box().distanceToSqr(player.position()) <= range * range;
+	}
+
+	/** Returns null when the provider does not allow another simultaneous stream. */
+	private StreamRelay relay(ServerLevel level, TvScreen screen, MediaItem media) {
+		RelayKey key = RelayKey.of(screen, media);
+		StreamRelay existing = relays.get(key);
+
+		if (existing != null) {
+			return existing;
+		}
+
+		if (screen.maxConnections() > 0) {
+			// Make room by dropping the streams of this account that nobody watches anymore.
+			closeRelays((other, relay) -> other.source.equals(key.source) && !relay.hasViewers());
+			long active = relays.keySet().stream().filter(other -> other.source.equals(key.source)).count();
+
+			if (active >= screen.maxConnections()) {
+				return null;
+			}
+		}
+
+		StreamRelay relay;
+
+		if (media.isLive()) {
+			relay = StreamRelay.live(media.url(), media.name());
+		} else {
+			FileSession file = new FileSession(screen.position());
+			files.put(screen.id(), file);
+			relay = StreamRelay.file(media.url(), media.name(), file, () -> server.execute(() -> onFileEnded(level, screen.id(), file)));
+		}
+
+		relays.put(key, relay);
+		closing.removeIf(old -> !old.relay.isRunning());
+		relay.start(closing.stream().filter(old -> old.source.equals(key.source)).map(Closing::relay).toList());
+		return relay;
+	}
+
+	private void closeRelays(BiPredicate<RelayKey, StreamRelay> condition) {
+		relays.entrySet().removeIf(entry -> {
+			if (!condition.test(entry.getKey(), entry.getValue())) {
+				return false;
+			}
+
+			if (entry.getKey().screen != null) {
+				savePosition(entry.getKey().screen);
+				files.remove(entry.getKey().screen);
+			}
+
+			entry.getValue().close();
+			closing.add(new Closing(entry.getKey().source, entry.getValue()));
+			return true;
+		});
+	}
+
+	private void closeFile(UUID screen) {
+		// The caller already stored the position it wants.
+		files.remove(screen);
+		closeRelays((key, relay) -> screen.equals(key.screen));
+	}
+
+	private void savePosition(UUID id) {
+		FileSession file = files.get(id);
+
+		if (file != null) {
+			for (ServerLevel level : server.getAllLevels()) {
+				TvScreen screen = ScreenStorage.of(level).get(id);
+
+				if (screen != null) {
+					ScreenStorage.of(level).put(screen.withPosition(file.position()));
+				}
+			}
+		}
+	}
+
+	public void onAck(ServerPlayer player, Payloads.Ack payload) {
+		ViewerKey key = new ViewerKey(player.getUUID(), payload.screen());
+		Watching watching = viewers.get(key);
+
+		if (watching != null && watching.relay != null && watching.session == payload.session()) {
+			watching.relay.acknowledge(key, payload.bytes());
+		}
+	}
+
+	public void onDisconnect(ServerPlayer player) {
+		syncedDimensions.remove(player.getUUID());
+		stopViewers(key -> key.player.equals(player.getUUID()));
+	}
+
+	private void stopViewers(UUID screen) {
+		stopViewers(key -> key.screen.equals(screen));
+	}
+
+	private void stopViewers(Predicate<ViewerKey> condition) {
+		viewers.entrySet().removeIf(entry -> {
+			if (!condition.test(entry.getKey())) {
+				return false;
+			}
+
+			detach(entry.getKey(), entry.getValue());
+			return true;
+		});
+	}
+
+	private static void detach(ViewerKey key, Watching watching) {
+		if (watching.relay != null) {
+			watching.relay.removeViewer(key);
+		}
+	}
+
+	// ---- Periodic work ----
+
+	public void tick() {
+		// Covers joining as well as changing dimension.
+		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+			if (player.level().dimension() != syncedDimensions.get(player.getUUID())) {
+				sync(player);
+			}
+		}
+
+		if (++ticks % 20 == 0) {
+			removeBrokenScreens();
+			updateViewers();
+			sendProgress();
+			closeIdleMenus();
+			closeRelays((key, relay) -> relay.idleNanos() > RELAY_LINGER_NANOS);
+		}
+	}
+
+	private void removeBrokenScreens() {
+		for (ServerLevel level : server.getAllLevels()) {
+			for (TvScreen screen : List.copyOf(ScreenStorage.of(level).all())) {
+				if (!isIntact(level, screen.area())) {
+					remove(level, screen.id());
+				}
+			}
+		}
+	}
+
+	private static boolean isIntact(ServerLevel level, ScreenArea area) {
+		if (!level.hasChunksAt(area.min(), area.max())) {
+			return true;
+		}
+
+		for (BlockPos pos : BlockPos.betweenClosed(area.min(), area.max())) {
+			if (!isScreenBlock(level, pos)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private void updateViewers() {
+		for (Map.Entry<ViewerKey, Watching> entry : List.copyOf(viewers.entrySet())) {
+			ViewerKey key = entry.getKey();
+			Watching watching = entry.getValue();
+			ServerPlayer player = server.getPlayerList().getPlayer(key.player);
+			TvScreen screen = player == null || player.level().dimension() != watching.dimension
+					? null : ScreenStorage.of(player.level()).get(key.screen);
+
+			if (screen == null || !inRange(player, screen)) {
+				viewers.remove(key);
+				detach(key, watching);
+			} else if (watching.relay == null && ticks % 60 == 0) {
+				watch(player, key, watching.session);
+			}
+		}
+	}
+
+	private void sendProgress() {
+		for (ViewerKey key : viewers.keySet()) {
+			FileSession file = files.get(key.screen);
+			ServerPlayer player = server.getPlayerList().getPlayer(key.player);
+
+			if (file != null && player != null) {
+				ServerPlayNetworking.send(player, new Payloads.Progress(key.screen, (int) file.position(), (int) file.duration()));
+			}
+		}
+
+		if (ticks % 200 == 0) {
+			// Survives a crash of the server.
+			List.copyOf(files.keySet()).forEach(this::savePosition);
+		}
+	}
+
+	private void closeIdleMenus() {
+		for (ServerLevel level : server.getAllLevels()) {
+			for (TvScreen screen : List.copyOf(ScreenStorage.of(level).all())) {
+				OpenMenu open = menus.get(screen.id());
+
+				if (open != null && screen.isPlaying() && System.nanoTime() - open.lastUsed > MENU_TIMEOUT_NANOS) {
+					closeMenu(level, screen.id());
+				}
+			}
+		}
+	}
+
+	/** Called before the last save of the world. */
+	@Override
+	public void close() {
+		closeRelays((key, relay) -> true);
+		viewers.clear();
+		menus.clear();
+	}
+}

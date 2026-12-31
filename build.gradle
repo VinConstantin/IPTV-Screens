@@ -1,0 +1,98 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+base {
+	archivesName = 'minecraft-iptv'
+}
+
+repositories {
+	mavenCentral()
+	exclusiveContent {
+		forRepository {
+			maven {
+				name = 'Terraformers'
+				url = 'https://maven.terraformersmc.com/releases/'
+			}
+		}
+		filter {
+			includeGroup 'com.terraformersmc'
+		}
+	}
+}
+
+loom {
+	splitEnvironmentSourceSets()
+
+	mods {
+		"minecraftiptv" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+}
+
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = 'minecraftiptv-test'
+		enableGameTests = false
+		enableClientGameTests = true
+		eula = true
+	}
+}
+
+// FFmpeg native builds that are bundled in the jar, so players have nothing to install.
+def nativePlatforms = ['windows-x86_64', 'linux-x86_64', 'linux-arm64', 'macosx-x86_64', 'macosx-arm64']
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// Optional at runtime: only provides the "configure" button in the mod list.
+	clientCompileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
+	clientRuntimeOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
+
+	def javacpp = "org.bytedeco:javacpp:${project.javacpp_version}"
+	def ffmpeg = "org.bytedeco:ffmpeg:${project.ffmpeg_version}"
+	include(implementation(javacpp))
+	include(implementation(ffmpeg))
+	nativePlatforms.each { platform ->
+		include(runtimeOnly("${javacpp}:${platform}"))
+		include(runtimeOnly("${ffmpeg}:${platform}"))
+	}
+
+	testImplementation "org.junit.jupiter:junit-jupiter:${project.junit_version}"
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+processResources {
+	def version = project.version
+	inputs.property 'version', version
+
+	filesMatching('fabric.mod.json') {
+		expand 'version': version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.release = 25
+	options.encoding = 'UTF-8'
+}
+
+java {
+	withSourcesJar()
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+test {
+	useJUnitPlatform()
+}
+
+jar {
+	from('LICENSE') {
+		rename { "${it}_minecraft-iptv" }
+	}
+}

@@ -1,0 +1,168 @@
+package io.github.vinconstantin.minecraftiptv.net;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import io.netty.buffer.ByteBuf;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
+
+import io.github.vinconstantin.minecraftiptv.MinecraftIptv;
+import io.github.vinconstantin.minecraftiptv.menu.MenuView;
+import io.github.vinconstantin.minecraftiptv.relay.StreamStatus;
+
+public final class Payloads {
+	private static final int MAX_DATA = 64 * 1024;
+	public static final int MAX_TEXT = 100;
+
+	private Payloads() {
+	}
+
+	public static void register() {
+		PayloadTypeRegistry.clientboundPlay().register(Screens.TYPE, Screens.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Data.TYPE, Data.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Status.TYPE, Status.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Progress.TYPE, Progress.CODEC);
+		PayloadTypeRegistry.clientboundPlay().register(Menu.TYPE, Menu.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(Watch.TYPE, Watch.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(Ack.TYPE, Ack.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(Action.TYPE, Action.CODEC);
+	}
+
+	/** Server to client: every screen of a dimension. */
+	public record Screens(Identifier dimension, int maxViewDistance, List<ScreenInfo> screens) implements CustomPacketPayload {
+		public static final Type<Screens> TYPE = new Type<>(MinecraftIptv.id("screens"));
+		static final StreamCodec<ByteBuf, Screens> CODEC = StreamCodec.composite(
+				Identifier.STREAM_CODEC, Screens::dimension,
+				ByteBufCodecs.VAR_INT, Screens::maxViewDistance,
+				ScreenInfo.STREAM_CODEC.apply(ByteBufCodecs.list()), Screens::screens,
+				Screens::new
+		);
+
+		@Override
+		public Type<Screens> type() {
+			return TYPE;
+		}
+	}
+
+	/** Server to client: a block of MPEG-TS packets. */
+	public record Data(UUID screen, int session, boolean discontinuity, byte[] data) implements CustomPacketPayload {
+		public static final Type<Data> TYPE = new Type<>(MinecraftIptv.id("data"));
+		static final StreamCodec<ByteBuf, Data> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Data::screen,
+				ByteBufCodecs.VAR_INT, Data::session,
+				ByteBufCodecs.BOOL, Data::discontinuity,
+				ByteBufCodecs.byteArray(MAX_DATA), Data::data,
+				Data::new
+		);
+
+		@Override
+		public Type<Data> type() {
+			return TYPE;
+		}
+	}
+
+	/** Server to client: state of the connection to the IPTV provider. */
+	public record Status(UUID screen, int session, StreamStatus status, String detail) implements CustomPacketPayload {
+		public static final Type<Status> TYPE = new Type<>(MinecraftIptv.id("status"));
+		static final StreamCodec<ByteBuf, Status> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Status::screen,
+				ByteBufCodecs.VAR_INT, Status::session,
+				ByteBufCodecs.VAR_INT.map(i -> StreamStatus.values()[Math.floorMod(i, StreamStatus.values().length)], StreamStatus::ordinal), Status::status,
+				ByteBufCodecs.STRING_UTF8, Status::detail,
+				Status::new
+		);
+
+		@Override
+		public Type<Status> type() {
+			return TYPE;
+		}
+	}
+
+	/** Client to server: start or stop receiving a screen. */
+	public record Watch(UUID screen, int session, boolean watching) implements CustomPacketPayload {
+		public static final Type<Watch> TYPE = new Type<>(MinecraftIptv.id("watch"));
+		static final StreamCodec<ByteBuf, Watch> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Watch::screen,
+				ByteBufCodecs.VAR_INT, Watch::session,
+				ByteBufCodecs.BOOL, Watch::watching,
+				Watch::new
+		);
+
+		@Override
+		public Type<Watch> type() {
+			return TYPE;
+		}
+	}
+
+	/** Client to server: these bytes were consumed, more can be sent. */
+	public record Ack(UUID screen, int session, int bytes) implements CustomPacketPayload {
+		public static final Type<Ack> TYPE = new Type<>(MinecraftIptv.id("ack"));
+		static final StreamCodec<ByteBuf, Ack> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Ack::screen,
+				ByteBufCodecs.VAR_INT, Ack::session,
+				ByteBufCodecs.VAR_INT, Ack::bytes,
+				Ack::new
+		);
+
+		@Override
+		public Type<Ack> type() {
+			return TYPE;
+		}
+	}
+
+	/** Server to client: position in a movie or an episode, in seconds. */
+	public record Progress(UUID screen, int position, int duration) implements CustomPacketPayload {
+		public static final Type<Progress> TYPE = new Type<>(MinecraftIptv.id("progress"));
+		static final StreamCodec<ByteBuf, Progress> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Progress::screen,
+				ByteBufCodecs.VAR_INT, Progress::position,
+				ByteBufCodecs.VAR_INT, Progress::duration,
+				Progress::new
+		);
+
+		@Override
+		public Type<Progress> type() {
+			return TYPE;
+		}
+	}
+
+	/** Server to client: the menu shown on a screen, or nothing when it is closed. */
+	public record Menu(UUID screen, Optional<MenuView> view) implements CustomPacketPayload {
+		public static final Type<Menu> TYPE = new Type<>(MinecraftIptv.id("menu"));
+		static final StreamCodec<RegistryFriendlyByteBuf, Menu> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Menu::screen,
+				ByteBufCodecs.optional(MenuView.CODEC), Menu::view,
+				Menu::new
+		);
+
+		@Override
+		public Type<Menu> type() {
+			return TYPE;
+		}
+	}
+
+	/** Client to server: the player used the screen. */
+	public record Action(UUID screen, ScreenAction action, int revision, int value, String text) implements CustomPacketPayload {
+		public static final Type<Action> TYPE = new Type<>(MinecraftIptv.id("action"));
+		static final StreamCodec<ByteBuf, Action> CODEC = StreamCodec.composite(
+				UUIDUtil.STREAM_CODEC, Action::screen,
+				ScreenAction.CODEC, Action::action,
+				ByteBufCodecs.VAR_INT, Action::revision,
+				ByteBufCodecs.VAR_INT, Action::value,
+				ByteBufCodecs.stringUtf8(MAX_TEXT), Action::text,
+				Action::new
+		);
+
+		@Override
+		public Type<Action> type() {
+			return TYPE;
+		}
+	}
+}
